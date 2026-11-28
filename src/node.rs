@@ -31,7 +31,10 @@ use std::{
     fs,
     io::{self, BufReader, Read, Write},
     net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     thread,
@@ -50,6 +53,186 @@ pub(crate) struct Node {
     pub(crate) address: String,
     token: String,
     tls: Option<Arc<ClientConfig>>,
+}
+
+/// One line of `~/.vm/nodes`, as the ui adds, edits and removes it.
+#[derive(Clone)]
+pub(crate) struct NodeConfig {
+    pub(crate) name: String,
+    pub(crate) address: String,
+    pub(crate) token: String,
+    /// The CA certificate that turns on TLS, if any.
+    pub(crate) ca: Option<String>,
+}
+
+impl NodeConfig {
+    /// The configured hosts, or none when `~/.vm/nodes` does not exist.
+    pub(crate) fn load() -> Result<Vec<Self>, String> {
+        let path = Node::config_path();
+        match read_source(&path)? {
+            Some(source) => Self::parse(&source, &path),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn find(name: &str) -> Result<Self, String> {
+        let configs = Self::load()?;
+        configs.iter().find(|config| config.name == name).cloned().ok_or_else(|| {
+            let configured: Vec<&str> = configs.iter().map(|config| config.name.as_str()).collect();
+            match configured.is_empty() {
+                true => format!("no host named {name}; add it in the ui"),
+                false => format!("no host named {name}; configured hosts: {}", configured.join(", ")),
+            }
+        })
+    }
+
+    /// Adds `config`, or replaces the line of `original` with it.
+    pub(crate) fn save(config: &Self, original: Option<&str>) -> Result<(), String> {
+        config.validate()?;
+        let path = Node::config_path();
+        let source = read_source(&path)?.unwrap_or_default();
+        let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+        let line = match &config.ca {
+            Some(ca) => format!("{} {} {} {ca}", config.name, config.address, config.token),
+            None => format!("{} {} {}", config.name, config.address, config.token),
+        };
+        let found = match original {
+            Some(original) => Some(
+                lines
+                    .iter()
+                    .position(|line| first_field(line) == Some(original))
+                    .ok_or_else(|| format!("host {original} is no longer configured"))?,
+            ),
+            None => {
+                if lines.iter().any(|line| first_field(line) == Some(config.name.as_str())) {
+                    return Err(format!("host {} already exists", config.name));
+                }
+                None
+            }
+        };
+        match found {
+            Some(index) => lines[index] = line,
+            None => lines.push(line),
+        }
+        // A rename must not leave two lines with the same name.
+        Self::parse(&format!("{}\n", lines.join("\n")), &path)?;
+        write_source(&path, &lines)
+    }
+
+    pub(crate) fn remove(name: &str) -> Result<(), String> {
+        let path = Node::config_path();
+        let source = read_source(&path)?.unwrap_or_default();
+        let lines: Vec<String> =
+            source.lines().filter(|line| first_field(line) != Some(name)).map(str::to_owned).collect();
+        write_source(&path, &lines)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        instance::validate_name(&self.name, "node")?;
+        if self.name == "local" {
+            return Err("\"local\" is reserved".to_owned());
+        }
+        if self.token.is_empty() {
+            return Err("the token is empty".to_owned());
+        }
+        split_address(&self.address)?;
+        Ok(())
+    }
+
+    fn parse(source: &str, path: &Path) -> Result<Vec<Self>, String> {
+        let mut configs: Vec<Self> = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let (name, address, token, ca) = match fields.as_slice() {
+                [name, address, token] => (*name, *address, *token, None),
+                [name, address, token, ca] => (*name, *address, *token, Some(*ca)),
+                _ => {
+                    return Err(format!(
+                        "{}:{}: expected NAME ADDRESS TOKEN [CA]",
+                        path.display(),
+                        index + 1
+                    ));
+                }
+            };
+            instance::validate_name(name, "node")?;
+            if name == "local" {
+                return Err(format!("{}:{}: \"local\" is reserved", path.display(), index + 1));
+            }
+            if configs.iter().any(|config| config.name == name) {
+                return Err(format!("{}:{}: node {name} appears twice", path.display(), index + 1));
+            }
+            configs.push(Self {
+                name: name.to_owned(),
+                address: address.to_owned(),
+                token: token.to_owned(),
+                ca: ca.map(str::to_owned),
+            });
+        }
+        configs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(configs)
+    }
+}
+
+/// The first field of a node line, or `None` for a blank or comment line.
+fn first_field(line: &str) -> Option<&str> {
+    let line = line.trim();
+    match line.is_empty() || line.starts_with('#') {
+        true => None,
+        false => line.split_whitespace().next(),
+    }
+}
+
+/// Reads `~/.vm/nodes`, which holds tokens, so it must stay private.
+fn read_source(path: &Path) -> Result<Option<String>, String> {
+    let source = match fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
+    };
+    let permissions = fs::metadata(path)
+        .map_err(|error| format!("failed to read {}: {error}", path.display()))?
+        .permissions()
+        .mode();
+    if permissions & 0o077 != 0 {
+        return Err(format!(
+            "{} holds tokens and must only be readable by you; run: chmod 600 {}",
+            path.display(),
+            path.display()
+        ));
+    }
+    Ok(Some(source))
+}
+
+/// Writes `~/.vm/nodes` private from the start, comments and all. The new file
+/// is renamed into place, so a concurrent reader never sees it half written.
+fn write_source(path: &Path, lines: &[String]) -> Result<(), String> {
+    let partial = path.with_file_name(format!(".nodes-{}", std::process::id()));
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let result = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&partial)
+        .and_then(|mut file| {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            file.write_all(text.as_bytes())
+        })
+        .and_then(|()| fs::rename(&partial, path));
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = fs::remove_file(&partial);
+            Err(format!("failed to write {}: {error}", path.display()))
+        }
+    }
 }
 
 /// The local machine or a VM on a node.
@@ -204,62 +387,21 @@ impl Status {
 impl Node {
     /// The configured nodes, or none when `~/.vm/nodes` does not exist.
     pub(crate) fn load() -> Result<Vec<Self>, String> {
-        let path = Self::config_path();
-        let source = match fs::read_to_string(&path) {
-            Ok(source) => source,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(format!("failed to read {}: {error}", path.display())),
-        };
-        let permissions = fs::metadata(&path)
-            .map_err(|error| format!("failed to read {}: {error}", path.display()))?
-            .permissions()
-            .mode();
-        if permissions & 0o077 != 0 {
-            return Err(format!(
-                "{} holds tokens and must only be readable by you; run: chmod 600 {}",
-                path.display(),
-                path.display()
-            ));
-        }
-
-        let mut nodes: Vec<Self> = Vec::new();
-        for (index, line) in source.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let (name, address, token, ca) = match fields.as_slice() {
-                [name, address, token] => (*name, *address, *token, None),
-                [name, address, token, ca] => (*name, *address, *token, Some(*ca)),
-                _ => {
-                    return Err(format!(
-                        "{}:{}: expected NAME ADDRESS TOKEN [CA]",
-                        path.display(),
-                        index + 1
-                    ));
-                }
-            };
-            instance::validate_name(name, "node")?;
-            if name == "local" {
-                return Err(format!("{}:{}: \"local\" is reserved", path.display(), index + 1));
-            }
-            if nodes.iter().any(|node| node.name == name) {
-                return Err(format!("{}:{}: node {name} appears twice", path.display(), index + 1));
-            }
-            let tls = match ca {
-                Some(ca) => Some(tls_config(&expand_home(ca))?),
-                None => None,
-            };
-            nodes.push(Self {
-                name: name.to_owned(),
-                address: address.to_owned(),
-                token: token.to_owned(),
-                tls,
-            });
-        }
-        nodes.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(nodes)
+        NodeConfig::load()?
+            .into_iter()
+            .map(|config| {
+                let tls = match &config.ca {
+                    Some(ca) => Some(tls_config(&expand_home(ca))?),
+                    None => None,
+                };
+                Ok(Self {
+                    name: config.name,
+                    address: config.address,
+                    token: config.token,
+                    tls,
+                })
+            })
+            .collect()
     }
 
     pub(crate) fn find(name: &str) -> Result<Self, String> {

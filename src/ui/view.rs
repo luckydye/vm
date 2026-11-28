@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     keymap,
+    node::NodeConfig,
     protocol::InputEvent,
     virtio::input::keys::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT},
 };
@@ -153,6 +154,10 @@ pub struct Workspace {
     new_node: Option<String>,
     /// The project folder the new machine mounts, which keeps it on this host.
     new_folder: Option<PathBuf>,
+    host_name: Entity<InputState>,
+    host_address: Entity<InputState>,
+    host_token: Entity<InputState>,
+    host_ca: Entity<InputState>,
     screen_focus: FocusHandle,
     /// The modifiers held over the screen, to send their presses and releases.
     modifiers: Modifiers,
@@ -167,6 +172,11 @@ impl Workspace {
         let thumbnails = cx.new(Thumbnails::new);
         let ports = cx.new(Ports::new);
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder("Name, or leave empty for a random one"));
+        let host_name = cx.new(|cx| InputState::new(window, cx).placeholder("mini"));
+        let host_address = cx.new(|cx| InputState::new(window, cx).placeholder("192.168.1.20:7420"));
+        let host_token =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("The node's serve token"));
+        let host_ca = cx.new(|cx| InputState::new(window, cx).placeholder("~/.vm/tls/mini-ca.pem (optional)"));
         let appearance = {
             let this = cx.entity().downgrade();
             window.observe_window_appearance(move |window, cx| {
@@ -208,6 +218,10 @@ impl Workspace {
             new_persist: false,
             new_node: None,
             new_folder: None,
+            host_name,
+            host_address,
+            host_token,
+            host_ca,
             screen_focus: cx.focus_handle(),
             modifiers: Modifiers::default(),
             drawn: Rc::new(Cell::new(Bounds::default())),
@@ -829,12 +843,18 @@ impl Workspace {
 impl Workspace {
     fn render_overview(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
-        let listed = self.machines.read(cx).machines.clone();
+        let (listed, hosts, loaded) = {
+            let machines = self.machines.read(cx);
+            (machines.machines.clone(), machines.hosts.clone(), machines.loaded)
+        };
         let mut entries: Vec<(&Machine, Option<u64>)> = listed.iter().map(|machine| (machine, None)).collect();
         entries.extend(self.departing.iter().map(|departing| (&departing.machine, Some(departing.animation))));
-        let mut grouped: Vec<(Option<&str>, Vec<(&Machine, Option<u64>)>)> = Vec::new();
+        // Every host leads a group, even one without machines, so it can be
+        // managed where its machines would appear.
+        let mut grouped: Vec<(Option<String>, Vec<(&Machine, Option<u64>)>)> =
+            hosts.iter().map(|usage| (usage.node.clone(), Vec::new())).collect();
         for entry in entries {
-            let node = entry.0.node.as_deref();
+            let node = entry.0.node.clone();
             match grouped.iter_mut().find(|(group, _)| *group == node) {
                 Some((_, machines)) => machines.push(entry),
                 None => grouped.push((node, vec![entry])),
@@ -843,81 +863,80 @@ impl Workspace {
         for (_, machines) in &mut grouped {
             machines.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         }
-        let empty = grouped.is_empty();
-        let groups: Vec<AnyElement> =
-            grouped.into_iter().map(|(node, machines)| self.render_overview_group(node, &machines, cx)).collect();
+        let groups: Vec<AnyElement> = grouped
+            .into_iter()
+            .map(|(node, machines)| {
+                let usage = hosts.iter().find(|usage| usage.node == node);
+                self.render_overview_group(usage, node.as_deref(), &machines, loaded, cx)
+            })
+            .collect();
+        let empty = groups.is_empty();
         let composer = self.render_composer(cx);
-        let machines = self.machines.read(cx);
         div()
             .id("overview")
             .flex_1()
             .overflow_y_scroll()
             .px(px(20.))
             .pb(px(20.))
-            .child(div().w_full().max_w(px(900.)).mx_auto().flex().flex_col().gap(px(20.)).child(
+            .child(
                 div()
+                    .w_full()
+                    .max_w(px(900.))
+                    .mx_auto()
                     .flex()
                     .flex_col()
-                    .gap_2p5()
-                    .child(heading("Machines", palette))
-                    .child(match empty {
-                        true => card(palette)
-                            .p_8()
+                    .gap(px(20.))
+                    .child(div().flex().flex_col().gap_2p5().child(heading("New machine", palette)).child(composer))
+                    .child(
+                        div()
                             .flex()
                             .flex_col()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::new(IconName::Frame).size(px(28.)).text_color(rgb(palette.faint)))
-                            .child(div().font_weight(gpui::FontWeight::MEDIUM).child(match machines.loaded {
-                                true => "No machines",
-                                false => "Looking for machines…",
-                            }))
-                            .child(div().text_color(rgb(palette.muted)).text_center().child(
-                                "Each machine is a disposable Debian desktop that starts in about a second.",
-                            ))
-                            .into_any_element(),
-                        false => div().flex().flex_col().gap_5().children(groups).into_any_element(),
-                    }),
+                            .gap_2p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(heading("Machines", palette))
+                                    .child(
+                                        quiet_button("add-host", "Add host", IconName::Plus, palette)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.open_host_dialog(None, window, cx)
+                                            })),
+                                    ),
+                            )
+                            .child(match empty {
+                                true => card(palette)
+                                    .p_8()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(IconName::Frame).size(px(28.)).text_color(rgb(palette.faint)))
+                                    .child(div().font_weight(gpui::FontWeight::MEDIUM).child(match loaded {
+                                        true => "No machines",
+                                        false => "Looking for machines…",
+                                    }))
+                                    .child(div().text_color(rgb(palette.muted)).text_center().child(
+                                        "Each machine is a disposable Debian desktop that starts in about a second.",
+                                    ))
+                                    .into_any_element(),
+                                false => div().flex().flex_col().gap_5().children(groups).into_any_element(),
+                            }),
+                    ),
             )
-            .child(div().flex().flex_col().gap_2p5().child(heading("New machine", palette)).child(composer))
-            .when(!machines.hosts.is_empty(), |overview| {
-                overview.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2p5()
-                        .child(heading("Hosts", palette))
-                        .child(card(palette).children(machines.hosts.iter().enumerate().map(|(index, usage)| {
-                            let used = usage.host.used_bytes as f64 / usage.host.memory_bytes as f64;
-                            row((index, machines.hosts.len()), palette)
-                                .child(
-                                    Icon::new(match usage.node {
-                                        Some(_) => IconName::Network,
-                                        None => IconName::Cpu,
-                                    })
-                                    .size(ICON_SIZE)
-                                    .text_color(rgb(palette.muted)),
-                                )
-                                .child(div().flex_1().child(usage.node.clone().unwrap_or_else(|| "This computer".to_owned())))
-                                .child(div().text_size(SMALL_TEXT_SIZE).text_color(rgb(palette.muted)).child(format!(
-                                    "{} CPUs · {} of {} memory",
-                                    usage.host.cpus,
-                                    gib(usage.host.used_bytes),
-                                    gib(usage.host.memory_bytes)
-                                )))
-                                .child(meter(used, palette))
-                        }))),
-                )
-            }))
             .into_any_element()
     }
 
     /// The machines of one host under its name, joined by a faint rail so the
-    /// tree of this computer and its nodes stays visible but quiet.
+    /// tree of this computer and its nodes stays visible but quiet. The host's
+    /// usage and its Edit and Remove actions live in the same header.
     fn render_overview_group(
         &self,
+        usage: Option<&machines::HostUsage>,
         node: Option<&str>,
         machines: &[(&Machine, Option<u64>)],
+        loaded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette;
@@ -925,8 +944,20 @@ impl Workspace {
             Some(_) => IconName::Network,
             None => IconName::Cpu,
         };
+        let host = usage.and_then(|usage| usage.host.as_ref());
+        let name = usage
+            .and_then(|usage| usage.node.clone())
+            .or_else(|| node.map(str::to_owned))
+            .unwrap_or_else(|| "This computer".to_owned());
+        let specs = match host {
+            Some(host) => format!("{} CPUs · {} of {} memory", host.cpus, gib(host.used_bytes), gib(host.memory_bytes)),
+            None => usage.and_then(|usage| usage.error.clone()).unwrap_or_default(),
+        };
+        let usage_meter = host.map(|host| meter(host.used_bytes as f64 / host.memory_bytes as f64, palette));
+        let actions = usage.and_then(|usage| usage.node.clone()).map(|node| self.render_host_actions(node, cx));
         let (running, stopped): (Vec<_>, Vec<_>) =
             machines.iter().copied().partition(|(machine, _)| machine.vm.running);
+        let any_machines = !running.is_empty() || !stopped.is_empty();
         let running: Vec<AnyElement> = running
             .into_iter()
             .map(|(machine, leaving)| {
@@ -948,14 +979,33 @@ impl Workspace {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1p5()
+                    .gap_2()
                     .child(Icon::new(icon).size(px(12.)).text_color(rgb(palette.faint)))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(SMALL_TEXT_SIZE)
                             .text_color(rgb(palette.muted))
-                            .child(node.unwrap_or("This computer").to_owned()),
-                    ),
+                            .child(name),
+                    )
+                    .when(!specs.is_empty(), |header| {
+                        header.child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(420.))
+                                .truncate()
+                                .text_size(SMALL_TEXT_SIZE)
+                                .text_color(rgb(match host {
+                                    Some(_) => palette.muted,
+                                    None => palette.danger,
+                                }))
+                                .child(specs),
+                        )
+                    })
+                    .children(usage_meter)
+                    .children(actions),
             )
             .child(
                 div()
@@ -972,9 +1022,38 @@ impl Workspace {
                     })
                     .when(!stopped.is_empty(), |column| {
                         column.child(div().flex().flex_wrap().gap_4().children(stopped))
+                    })
+                    .when(!any_machines, |column| {
+                        column.child(
+                            div()
+                                .text_size(SMALL_TEXT_SIZE)
+                                .text_color(rgb(palette.faint))
+                                .child(match loaded {
+                                    true => "No machines",
+                                    false => "Looking for machines…",
+                                }),
+                        )
                     }),
             )
             .into_any_element()
+    }
+
+    /// The Edit button of a configured host.
+    fn render_host_actions(&self, node: String, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let workspace = cx.entity().downgrade();
+        port_action(
+            SharedString::from(format!("edit-host-{node}")),
+            "Edit",
+            IconName::Settings2,
+            palette,
+        )
+        .on_click(move |_, window, cx| {
+            workspace
+                .update(cx, |this, cx| this.open_host_dialog(Some(node.clone()), window, cx))
+                .expect("the workspace outlives its buttons");
+        })
+        .into_any_element()
     }
 
     /// Fades a card in once its machine appeared, or out while it leaves.
@@ -1259,6 +1338,117 @@ impl Workspace {
                 menu
             })
             .into_any_element()
+    }
+
+    /// Opens the host editor dialog, adding a host or editing `original`.
+    fn open_host_dialog(&mut self, original: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let config = match &original {
+            Some(name) => match Machines::host_config(name) {
+                Ok(config) => Some(config),
+                Err(error) => {
+                    self.machines.update(cx, |machines, cx| machines.fail(error, cx));
+                    return;
+                }
+            },
+            None => None,
+        };
+        let (name, address, token, ca) = match config {
+            Some(config) => (config.name, config.address, config.token, config.ca.unwrap_or_default()),
+            None => (String::new(), String::new(), String::new(), String::new()),
+        };
+        self.host_name.update(cx, |input, cx| input.set_value(name, window, cx));
+        self.host_address.update(cx, |input, cx| input.set_value(address, window, cx));
+        self.host_token.update(cx, |input, cx| input.set_value(token, window, cx));
+        self.host_ca.update(cx, |input, cx| input.set_value(ca, window, cx));
+
+        let palette = self.palette;
+        let title = match original {
+            Some(_) => "Edit host",
+            None => "Add host",
+        };
+        let workspace = cx.entity().downgrade();
+        let inputs = (self.host_name.clone(), self.host_address.clone(), self.host_token.clone(), self.host_ca.clone());
+        let initial_focus = Cell::new(true);
+        window.open_alert_dialog(cx, move |dialog, window, cx| {
+            let (name_input, address_input, token_input, ca_input) = inputs.clone();
+            let save_inputs = inputs.clone();
+            let workspace = workspace.clone();
+            let save_original = original.clone();
+            let remove_original = original.clone();
+            let remove_workspace = workspace.clone();
+            if initial_focus.replace(false) {
+                name_input.read(cx).focus_handle(cx).clone().focus(window, cx);
+            }
+            dialog
+                .width(px(520.))
+                .confirm()
+                .ok_text("Save host")
+                .cancel_text("Cancel")
+                .centered()
+                .content(move |content, _, _| {
+                    content
+                        .gap_3()
+                        .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
+                        .child(host_field("Name", &name_input, false, palette))
+                        .child(host_field("Address", &address_input, false, palette))
+                        .child(host_field("Token", &token_input, true, palette))
+                        .child(host_field("CA certificate", &ca_input, false, palette))
+                        .when_some(remove_original.clone(), |content, name| {
+                            let workspace = remove_workspace.clone();
+                            content.child(
+                                div().pt_1().border_t_1().border_color(rgb(palette.divider)).child(
+                                    port_action("remove-host", "Remove host", IconName::Delete, palette)
+                                        .text_color(rgb(palette.danger))
+                                        .on_click(move |_, window, cx| {
+                                            let result = workspace
+                                                .update(cx, |this, cx| {
+                                                    this.machines.update(cx, |machines, cx| {
+                                                        machines.remove_host(&name, cx)
+                                                    })
+                                                })
+                                                .expect("the workspace outlives its dialog");
+                                            match result {
+                                                Ok(()) => window.close_dialog(cx),
+                                                Err(error) => {
+                                                    workspace
+                                                        .update(cx, |this, cx| {
+                                                            this.machines.update(cx, |machines, cx| {
+                                                                machines.fail(error, cx)
+                                                            })
+                                                        })
+                                                        .ok();
+                                                }
+                                            }
+                                        }),
+                                ),
+                            )
+                        })
+                })
+                .on_ok(move |_, _, cx| {
+                    let ca = save_inputs.3.read(cx).value().trim().to_owned();
+                    let config = NodeConfig {
+                        name: save_inputs.0.read(cx).value().trim().to_owned(),
+                        address: save_inputs.1.read(cx).value().trim().to_owned(),
+                        token: save_inputs.2.read(cx).value().trim().to_owned(),
+                        ca: (!ca.is_empty()).then_some(ca),
+                    };
+                    let result = workspace
+                        .update(cx, |this, cx| {
+                            this.machines
+                                .update(cx, |machines, cx| machines.save_host(&config, save_original.as_deref(), cx))
+                        })
+                        .expect("the workspace outlives its dialog");
+                    match result {
+                        Ok(()) => true,
+                        Err(error) => {
+                            workspace
+                                .update(cx, |this, cx| this.machines.update(cx, |machines, cx| machines.fail(error, cx)))
+                                .ok();
+                            false
+                        }
+                    }
+                })
+        });
     }
 }
 
@@ -1819,21 +2009,6 @@ fn card(palette: Palette) -> gpui::Div {
     div().bg(rgb(palette.card)).rounded(CARD_RADIUS).overflow_hidden().flex().flex_col()
 }
 
-/// The row at `index` of a card of `count` rows: all but the first get a
-/// divider above, and the outer ones round with the card, since cards clip
-/// their rows only to their rectangle.
-fn row((index, count): (usize, usize), palette: Palette) -> gpui::Div {
-    div()
-        .px_4()
-        .py_2p5()
-        .flex()
-        .items_center()
-        .gap_3()
-        .when(index > 0, |row| row.border_t_1().border_color(rgb(palette.divider)))
-        .when(index == 0, |row| row.rounded_t(CARD_RADIUS))
-        .when(index + 1 == count, |row| row.rounded_b(CARD_RADIUS))
-}
-
 /// Machine rows stacked with a hairline between them, so their rounded
 /// backgrounds never touch.
 fn machine_rows(rows: Vec<AnyElement>) -> impl IntoElement {
@@ -2030,6 +2205,27 @@ fn port_action(
         .hover(|button| button.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
         .child(Icon::new(icon).size(px(11.)))
         .child(label)
+}
+
+/// A labelled field of the host editor.
+fn host_field(label: &'static str, input: &Entity<InputState>, masked: bool, palette: Palette) -> impl IntoElement {
+    let field = Input::new(input).appearance(false);
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .w(px(120.))
+                .flex_none()
+                .text_size(SMALL_TEXT_SIZE)
+                .text_color(rgb(palette.muted))
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().child(match masked {
+            true => field.mask_toggle(),
+            false => field,
+        }))
 }
 
 /// The chosen project folder of a new machine, with a button that clears it.

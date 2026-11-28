@@ -9,6 +9,8 @@ mini 192.168.1.20:7420 3f2a... ~/.vm/tls/mini-ca.pem
 
 The token is the node's `~/.vm/serve-token`. The file holds tokens and must be readable only by you (`chmod 600`). With a CA, `vm` uses TLS and verifies the node's certificate; without one the token crosses the network in clear, so keep the node on a private network or tunnel it.
 
+`vm ui` lists every configured node under Hosts, whether it answers or not, and adds, edits, and removes them there.
+
 ```sh
 vm nodes --check                     # configured nodes and whether they answer
 vm ls                                # all VMs; remote names look like mini/swift-otter

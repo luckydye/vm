@@ -166,7 +166,7 @@ pub(crate) struct Vm {
     pub(crate) mounts: Vec<Mount>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Host {
     pub(crate) memory_bytes: u64,
     /// Counted like Activity Monitor's "Memory Used" on macOS: app memory, wired and compressed.

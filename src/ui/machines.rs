@@ -4,7 +4,7 @@
 
 use crate::{
     cli,
-    node::{Node, Status},
+    node::{Node, NodeConfig, Status},
     serve::{Host, Vm},
 };
 use gpui::{AppContext, AsyncApp, Context, Task, WeakEntity};
@@ -56,10 +56,14 @@ pub fn folder_name(folder: &Path) -> String {
 }
 
 /// What a host offers, for the overview.
+#[derive(Clone)]
 pub struct HostUsage {
     /// `None` for this host.
     pub node: Option<String>,
-    pub host: Host,
+    /// `None` while a configured node did not answer.
+    pub host: Option<Host>,
+    /// Why the node did not answer, if it did not.
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -200,6 +204,45 @@ impl Machines {
         cx.notify();
     }
 
+    /// The saved details of host `name`, to edit in the ui.
+    pub fn host_config(name: &str) -> Result<NodeConfig, String> {
+        NodeConfig::find(name)
+    }
+
+    /// Adds a host, or replaces the one named `original`.
+    pub fn save_host(
+        &mut self,
+        config: &NodeConfig,
+        original: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        NodeConfig::save(config, original)?;
+        self.notice = Some(Notice { text: format!("Saved host {}", config.name), tone: Tone::Done });
+        self.refresh(cx);
+        Ok(())
+    }
+
+    /// Removes a host and its token from `~/.vm/nodes`.
+    pub fn remove_host(&mut self, name: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        NodeConfig::remove(name)?;
+        self.notice = Some(Notice { text: format!("Removed host {name}"), tone: Tone::Done });
+        self.refresh(cx);
+        Ok(())
+    }
+
+    /// Lists again without waiting for the next poll, after the hosts changed.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let listing = cx.background_spawn(async { list() }).await;
+            this.update(cx, |this, cx| {
+                this.apply(listing);
+                cx.notify();
+            })
+            .expect("the machines outlive their actions");
+        })
+        .detach();
+    }
+
     pub fn dismiss_notice(&mut self, cx: &mut Context<Self>) {
         self.notice = None;
         cx.notify();
@@ -257,7 +300,14 @@ fn list() -> Listing {
     let mut listing = Listing { machines: Vec::new(), hosts: Vec::new(), nodes: Vec::new(), errors: Vec::new() };
     let mut statuses = Vec::new();
     match Status::local() {
-        Ok(status) => statuses.push(status),
+        Ok(status) => {
+            listing.hosts.push(HostUsage {
+                node: None,
+                host: Some(status.host.clone()),
+                error: None,
+            });
+            statuses.push((None, status));
+        }
         Err(error) => listing.errors.push(error),
     }
     match Node::load() {
@@ -265,15 +315,30 @@ fn list() -> Listing {
             listing.nodes = nodes.iter().map(|node| node.name.clone()).collect();
             for (name, result) in cli::remote_statuses(nodes) {
                 match result {
-                    Ok(status) => statuses.push(status),
-                    Err(error) => listing.errors.push(format!("node {name}: {error}")),
+                    Ok(status) => {
+                        listing.hosts.push(HostUsage {
+                            node: Some(name.clone()),
+                            host: Some(status.host.clone()),
+                            error: None,
+                        });
+                        statuses.push((Some(name), status));
+                    }
+                    Err(error) => {
+                        listing.errors.push(format!("node {name}: {error}"));
+                        // Keep a host that does not answer listed, so it can
+                        // still be edited or removed in the ui.
+                        listing.hosts.push(HostUsage {
+                            node: Some(name),
+                            host: None,
+                            error: Some(error),
+                        });
+                    }
                 }
             }
         }
         Err(error) => listing.errors.push(error),
     }
-    for status in statuses {
-        let node = status.node.as_ref().map(|node| node.name.clone());
+    for (node, status) in statuses {
         let mut machines: Vec<Machine> = status
             .vms
             .into_iter()
@@ -288,7 +353,6 @@ fn list() -> Listing {
             .collect();
         machines.sort_by(|a, b| a.name.cmp(&b.name));
         listing.machines.extend(machines);
-        listing.hosts.push(HostUsage { node, host: status.host });
     }
     listing
 }
