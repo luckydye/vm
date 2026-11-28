@@ -21,11 +21,8 @@ tarball: bundle
 test:
 	cargo test
 else
-build: guest-image
+build bundle: guest-image
 	./scripts/build.sh --kernel "$(KERNEL)" --initrd "$(INITRD)" --base-image "$(BASE_IMAGE)"
-
-bundle: guest-image
-	./scripts/build.sh --skip-dependencies --kernel "$(KERNEL)" --initrd "$(INITRD)" --base-image "$(BASE_IMAGE)"
 
 dependencies:
 	./scripts/build.sh --dependencies-only
