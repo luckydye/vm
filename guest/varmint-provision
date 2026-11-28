@@ -87,7 +87,8 @@ apt-get install -y --no-install-recommends \
     pulseaudio-utils \
     python3 \
     rtkit \
-    squashfs-tools \
+    fuse3 \
+    squashfuse \
     sudo \
     systemd-zram-generator \
     tmux \
@@ -244,7 +245,7 @@ if [ "$arch" = arm64 ]; then
     sudo -H -u varmint sh -c 'mkdir -p ~/.config/fex-emu && cat > ~/.config/fex-emu/Config.json' <<'EOF_FEX'
 {
   "Config": {
-    "RootFS": "Ubuntu_24_04",
+    "RootFS": "Ubuntu_24_04.sqsh",
     "DiskCache": "0",
     "TSOEnabled": "0",
     "VectorTSOEnabled": "0",
