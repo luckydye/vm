@@ -21,6 +21,7 @@ use crate::{
     keymap,
     node::NodeConfig,
     protocol::InputEvent,
+    serve,
     virtio::input::keys::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT},
 };
 use gpui::{
@@ -2300,19 +2301,19 @@ fn state_chip(machine: &Machine, palette: Palette) -> impl IntoElement {
 }
 
 fn status_dot(machine: &Machine, palette: Palette) -> impl IntoElement {
-    let color = match machine.vm.suspended {
-        Some(true) => rgb(palette.suspended),
-        Some(false) => rgb(palette.running),
-        None => rgb(palette.faint),
+    let color = match machine.vm.state() {
+        serve::State::Suspended => rgb(palette.suspended),
+        serve::State::Running => rgb(palette.running),
+        serve::State::Stopped => rgb(palette.faint),
     };
     div().size(px(6.)).flex_none().rounded_full().bg(color)
 }
 
 fn state_label(machine: &Machine) -> &'static str {
-    match machine.vm.suspended {
-        Some(true) => "Suspended",
-        Some(false) => "Running",
-        None => "Stopped",
+    match machine.vm.state() {
+        serve::State::Suspended => "Suspended",
+        serve::State::Running => "Running",
+        serve::State::Stopped => "Stopped",
     }
 }
 

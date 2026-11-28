@@ -991,10 +991,10 @@ fn list(args: &[String]) {
         println!(
             "{:<30} {:<9} {:<8} {:>4} {:>6}Mi {:>6}Gi",
             name,
-            match vm.suspended {
-                Some(true) => "suspended",
-                Some(false) => "running",
-                None => "stopped",
+            match vm.state() {
+                serve::State::Suspended => "suspended",
+                serve::State::Running => "running",
+                serve::State::Stopped => "stopped",
             },
             if vm.hardware.persist { "yes" } else { "no" },
             vm.hardware.cpus,

@@ -154,16 +154,35 @@ pub(crate) struct Vm {
     pub(crate) name: String,
     pub(crate) running: bool,
     pub(crate) hardware: Hardware,
-    /// What the VM process takes from the host, while it runs.
+    /// What the VM process takes from the host, while it runs and answers.
     pub(crate) memory_bytes: Option<u64>,
-    /// CPU time the VM process used since it started, while it runs.
+    /// CPU time the VM process used since it started, while it runs and answers.
     pub(crate) cpu_ms: Option<u64>,
-    /// Whether the VM is suspended for being idle, while it runs.
+    /// Whether the VM is suspended for being idle, while it runs and answers.
     pub(crate) suspended: Option<bool>,
     /// The host directories it was last started with.
     /// @deprecated default: nodes from before mounts were listed leave them out.
     #[serde(default)]
     pub(crate) mounts: Vec<Mount>,
+}
+
+/// How a VM is doing, as far as [`Vm::running`] and [`Vm::suspended`] tell.
+#[derive(Clone, Copy)]
+pub(crate) enum State {
+    Stopped,
+    Running,
+    Suspended,
+}
+
+impl Vm {
+    pub(crate) fn state(&self) -> State {
+        match (self.running, self.suspended) {
+            (false, _) => State::Stopped,
+            (true, Some(true)) => State::Suspended,
+            // A VM that just started runs but has no usage to report yet.
+            (true, _) => State::Running,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -543,9 +562,10 @@ pub(crate) fn local_vms() -> Result<(Vec<Vm>, Host), String> {
     let vms = instance::list()
         .into_iter()
         .map(|instance| -> Result<Vm, String> {
-            let usage = usage(&instance)?;
+            let running = instance.is_running();
+            let usage = if running { usage(&instance)? } else { None };
             Ok(Vm {
-                running: usage.is_some(),
+                running,
                 hardware: instance.hardware()?,
                 memory_bytes: usage.as_ref().map(|usage| usage.memory_bytes.expect("a usage reply has memory_bytes")),
                 cpu_ms: usage.as_ref().map(|usage| usage.cpu_ms.expect("a usage reply has cpu_ms")),
@@ -630,20 +650,22 @@ fn guest_output(name: &str, argv: &[&str]) -> Result<String, String> {
     }
 }
 
-/// What the process of a VM takes from the host, or None if the VM is not running.
+/// How long `ls` waits for a running VM to answer.
+const USAGE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// What the process of a VM takes from the host, or None if the VM is not
+/// running or has not started serving its control socket yet.
 pub(crate) fn usage(instance: &instance::Instance) -> Result<Option<protocol::Reply>, String> {
     if !instance.is_running() {
         return Ok(None);
     }
-    let reply = instance.connect().and_then(|mut control| {
-        control
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .and_then(|()| control.set_write_timeout(Some(Duration::from_secs(2))))
-            .map_err(|error| format!("failed to ask VM {} for its usage: {error}", instance.name))?;
-        protocol::write_json(&mut control, &protocol::Request::Usage)
-            .and_then(|()| protocol::read_json::<protocol::Reply>(&mut BufReader::new(control)))
-            .map_err(|error| format!("failed to ask VM {} for its usage: {error}", instance.name))
-    });
+    let reply = (|| -> io::Result<protocol::Reply> {
+        let mut control = UnixStream::connect(instance.control_socket())?;
+        control.set_read_timeout(Some(USAGE_TIMEOUT))?;
+        control.set_write_timeout(Some(USAGE_TIMEOUT))?;
+        protocol::write_json(&mut control, &protocol::Request::Usage)?;
+        protocol::read_json(&mut BufReader::new(control))
+    })();
     match reply {
         Ok(protocol::Reply { error: Some(error), .. }) => {
             Err(format!("VM {} did not report its usage: {error}", instance.name))
@@ -654,9 +676,12 @@ pub(crate) fn usage(instance: &instance::Instance) -> Result<Option<protocol::Re
             instance.name, instance.name
         )),
         Ok(reply) => Ok(Some(reply)),
+        // `vm run` binds the control socket before the VMM serves it, so a VM
+        // that just started does not answer for a moment.
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
         // The VM stopped after the check.
         Err(_) if !instance.is_running() => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => Err(format!("failed to ask VM {} for its usage: {error}", instance.name)),
     }
 }
 

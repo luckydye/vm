@@ -8,6 +8,7 @@ use crate::{
     cli::remote_statuses,
     node::{Node, Status, Target},
     screen::base64,
+    serve,
 };
 use serde_json::{Value, json};
 use std::{
@@ -572,10 +573,10 @@ fn list() -> Outcome {
                 Some(node) => format!("{}/{}", node.name, vm.name),
                 None => vm.name.clone(),
             };
-            let state = match vm.suspended {
-                Some(true) => "suspended",
-                Some(false) => "running",
-                None => "stopped",
+            let state = match vm.state() {
+                serve::State::Suspended => "suspended",
+                serve::State::Running => "running",
+                serve::State::Stopped => "stopped",
             };
             let hardware = &vm.hardware;
             vms.push(json!({
