@@ -803,6 +803,15 @@ impl Workspace {
                     cx.listener(|this, _, window, cx| this.toggle_sidebar(&ToggleSidebar, window, cx)),
                     palette,
                 ))
+                // The sidebar's way back to the overview, while it is hidden.
+                .when(machine.is_some(), |bar| {
+                    bar.child(icon_button(
+                        "back-to-overview",
+                        IconName::ChevronLeft,
+                        cx.listener(|this, _, window, cx| this.select(None, window, cx)),
+                        palette,
+                    ))
+                })
             })
             .when(self.sidebar_open, |bar| bar.pl_3())
             .when_some(machine, |bar, machine| {
