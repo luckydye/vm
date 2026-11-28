@@ -1265,7 +1265,7 @@ impl Workspace {
                     .child(segmented(
                         PRESETS.iter().map(|preset| {
                             let preset = *preset;
-                            let specs = format!("{} CPUs · {} GiB memory", preset.cpus, preset.memory_mib / 1024);
+                            let specs = format!("{} CPUs · {} GiB memory · {} GiB disk", preset.cpus, preset.memory_mib / 1024, preset.disk_gib);
                             segment(
                                 SharedString::from(format!("preset-{}", preset.label)),
                                 preset.label,

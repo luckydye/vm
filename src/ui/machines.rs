@@ -83,12 +83,13 @@ pub struct Preset {
     pub label: &'static str,
     pub cpus: usize,
     pub memory_mib: u64,
+    pub disk_gib: u64,
 }
 
 pub const PRESETS: [Preset; 3] = [
-    Preset { label: "Small", cpus: 2, memory_mib: 2048 },
-    Preset { label: "Standard", cpus: 4, memory_mib: 6144 },
-    Preset { label: "Large", cpus: 8, memory_mib: 16384 },
+    Preset { label: "Small", cpus: 2, memory_mib: 2048, disk_gib: 64 },
+    Preset { label: "Standard", cpus: 4, memory_mib: 6144, disk_gib: 64 },
+    Preset { label: "Large", cpus: 8, memory_mib: 16384, disk_gib: 128 },
 ];
 
 /// A machine to create, or to start when it is already listed.
@@ -193,6 +194,8 @@ impl Machines {
                 new.preset.cpus.to_string(),
                 "--memory".to_owned(),
                 new.preset.memory_mib.to_string(),
+                "--disk".to_owned(),
+                new.preset.disk_gib.to_string(),
             ]);
         }
         let done = if existing { "Started {}" } else { "Created {}" };
