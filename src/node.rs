@@ -693,38 +693,41 @@ fn tls_wrap(stream: TcpStream, config: Arc<ClientConfig>, host: &str) -> Result<
         .spawn(move || {
             let mut buffer = vec![0; TLS_CHUNK];
             let mut plaintext = Vec::new();
-            loop {
+            'read: loop {
                 let count = match read_end.read(&mut buffer) {
-                    Ok(0) | Err(_) => return,
+                    Ok(0) | Err(_) => break,
                     Ok(count) => count,
                 };
                 let mut session = read_session.lock().expect("the TLS session is poisoned");
                 let mut received = &buffer[..count];
                 while !received.is_empty() {
                     if session.read_tls(&mut received).is_err() {
-                        return;
+                        break 'read;
                     }
                     let state = match session.process_new_packets() {
                         Ok(state) => state,
-                        Err(_) => return,
+                        Err(_) => break 'read,
                     };
                     let start = plaintext.len();
                     plaintext.resize(start + state.plaintext_bytes_to_read(), 0);
                     if session.reader().read_exact(&mut plaintext[start..]).is_err() {
-                        return;
+                        break 'read;
                     }
                 }
                 while session.wants_write() {
                     if session.write_tls(&mut read_write_end).is_err() {
-                        return;
+                        break 'read;
                     }
                 }
                 drop(session);
                 if inner_writer.write_all(&plaintext).is_err() {
-                    return;
+                    break 'read;
                 }
                 plaintext.clear();
             }
+            // The node closed the connection: let the client see the end of the
+            // stream, and wake the writer that waits on the other end.
+            let _ = inner_writer.shutdown(Shutdown::Both);
         })
         .map_err(|error| format!("TLS: {error}"))?;
 
