@@ -13,7 +13,7 @@ scp -o ProxyCommand="vm proxy $vm 22" file varmint@$vm:   # any TCP port works
 
 ## SSH hosts
 
-Every local VM is also an ssh host named `vm-NAME` while it runs, so plain `ssh`, `scp`, `rsync` and apps that list the hosts of `~/.ssh/config` reach it without `vm`. Hosts are kept in `~/.vm/ssh_config`, which the first VM includes at the top of `~/.ssh/config`; a VM leaves the file when it stops:
+Every local VM is also an ssh host named `vm-NAME` while it runs, so plain `ssh`, `scp`, `rsync` and apps that list the hosts of `~/.ssh/config` reach it without `vm`. The hosts sit between markers at the top of `~/.ssh/config`; a VM leaves the file when it stops:
 
 ```sh
 ssh vm-$vm                    # same as `vm ssh $vm`

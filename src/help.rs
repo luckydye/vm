@@ -232,11 +232,11 @@ network setup. Your ~/.ssh/*.pub keys and a key in ~/.vm/ssh are
 authorized in every VM; for a remote VM they are installed through the
 guest agent first. Remaining arguments are passed to ssh.
 
-While a local VM runs, it is also host vm-NAME in ~/.vm/ssh_config, which
-~/.ssh/config includes, so plain ssh, scp, rsync and editors or agent apps
-that list your ssh hosts, such as OpenCode Desktop and VS Code Remote-SSH,
-reach it without `vm`. The first VM adds the Include at the top of
-~/.ssh/config; a VM leaves the file when it stops."
+While a local VM runs, it is also host vm-NAME in ~/.ssh/config, so plain
+ssh, scp, rsync and editors or agent apps that list your ssh hosts, such as
+OpenCode Desktop and VS Code Remote-SSH, reach it without `vm`. The hosts
+sit between markers at the top of ~/.ssh/config; a VM leaves the file when
+it stops."
                 .into(),
             options: vec![],
             examples: &[
