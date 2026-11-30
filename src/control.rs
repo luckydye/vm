@@ -223,12 +223,13 @@ fn cpu_ms() -> u64 {
     ms(usage.ru_utime) + ms(usage.ru_stime)
 }
 
-/// Scales `size` down to at most as many pixels as `limit`, keeping its aspect ratio.
+/// Scales `size` down to at most as many pixels as `limit`, keeping its aspect
+/// ratio. Both sides come out even, since H.264 encodes chroma in 2x2 blocks.
 fn fit_pixel_count((width, height): (u32, u32), (limit_width, limit_height): (u32, u32)) -> (u32, u32) {
     let scale = (f64::from(limit_width) * f64::from(limit_height) / (f64::from(width) * f64::from(height)))
         .sqrt()
         .min(1.0);
-    let scaled = |value: u32| ((f64::from(value) * scale) as u32).max(1);
+    let scaled = |value: u32| (((f64::from(value) * scale) as u32).max(2)) & !1;
     (scaled(width), scaled(height))
 }
 

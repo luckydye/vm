@@ -178,7 +178,8 @@ pub enum Request {
     /// Input events as JSON lines until the client disconnects, for interactive use.
     InputStream,
     /// Resizes the guest display to the aspect ratio of `width` x `height`,
-    /// scaled down to at most the VM's configured pixel count.
+    /// scaled down to at most the VM's configured pixel count. Both sides are
+    /// even, since H.264 encodes chroma in 2x2 blocks.
     Resize { width: u32, height: u32 },
     Open { session: Session },
     /// Frames until the client disconnects: [`kind::CLIPBOARD_TEXT`] whenever
