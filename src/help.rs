@@ -380,8 +380,8 @@ Opens a window listing the VMs of this machine and of every node in
 and shows the screen of the selected VM with mouse and keyboard. The sidebar
 shows the selected VM's kind, CPU, memory, disk and display, plus a running
 VM's addresses and listening ports; click a port to open it in the browser
-or forward it to this computer's localhost. Ctrl+B (Cmd+B) hides the
-sidebar."
+or forward it to this computer's localhost, also for a VM on a node. Ctrl+B
+(Cmd+B) hides the sidebar."
                 .into(),
             options: vec![],
             examples: &[("vm ui", "")],

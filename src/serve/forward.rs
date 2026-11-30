@@ -2,8 +2,10 @@
 //! the guest's web servers as `localhost`, a secure context. They last until
 //! the server exits, the VM stops or the client removes them.
 
-use super::attach;
-use crate::protocol::{self, Frame, Request, Session, kind};
+use crate::{
+    node::{self, Target},
+    protocol::{self, Frame, Request, Session, kind},
+};
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
@@ -31,6 +33,8 @@ static FORWARDS: Mutex<BTreeMap<(String, u16), Forward>> = Mutex::new(BTreeMap::
 /// Listens on the host's loopback, on `port` itself when it is free, and
 /// returns the port it listens on.
 pub fn start(name: &str, port: u16) -> Result<u16, String> {
+    // Resolve before listening, so an unknown machine fails without a listener.
+    Target::resolve(name)?;
     let mut forwards = FORWARDS.lock().unwrap();
     if let Some(forward) = forwards.get(&(name.to_owned(), port)) {
         return Ok(forward.local_port);
@@ -105,9 +109,9 @@ fn accept(listener: TcpListener, name: &str, port: u16, stopped: &AtomicBool) {
 
 /// Passes bytes between a client and a TCP session to the guest port until either side ends.
 fn bridge(client: TcpStream, name: &str, port: u16) -> io::Result<()> {
-    let control = attach(name, &Request::Open { session: Session::Tcp { port } }).map_err(io::Error::other)?;
-    let mut to_guest = control.try_clone()?;
-    let mut from_guest = control;
+    let target = Target::resolve(name).map_err(io::Error::other)?;
+    let node::Control { reader: mut from_guest, writer: mut to_guest, .. } =
+        node::request(&target, &Request::Open { session: Session::Tcp { port } }).map_err(io::Error::other)?;
     let mut from_client = client.try_clone()?;
     let mut to_client = client;
     thread::scope(|scope| {

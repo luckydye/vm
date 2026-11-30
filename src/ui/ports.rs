@@ -3,11 +3,14 @@
 //! `localhost`.
 
 use crate::{
-    node::{self, Target},
-    serve::{self, Network, Request},
+    node,
+    serve::{self, Network},
 };
 use gpui::{AppContext, AsyncApp, Context, Task, WeakEntity};
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 /// How long the guest's ports are kept before it is asked again.
 const POLL_INTERVAL: Duration = Duration::from_secs(10);
@@ -44,10 +47,15 @@ impl Ports {
         cx.notify();
     }
 
-    /// Whether the machine runs on this computer, whose ports alone can be
-    /// forwarded here.
-    pub fn local(&self) -> bool {
-        self.machine.as_deref().is_some_and(|name| !name.contains('/'))
+    /// Whether the machine runs on a node rather than on this computer.
+    pub fn on_node(&self) -> bool {
+        self.machine.as_deref().is_some_and(|name| name.contains('/'))
+    }
+
+    /// The ports forwarded to this computer's loopback, and the port each
+    /// listens on. Works for machines here and on a node.
+    pub fn forwarded(&self) -> BTreeMap<u16, u16> {
+        self.machine.as_deref().map(serve::forward::ports).unwrap_or_default()
     }
 
     /// Forwards `port` to this computer's loopback, or stops its forward.
@@ -55,11 +63,7 @@ impl Ports {
         let Some(machine) = self.machine.clone() else {
             return;
         };
-        assert!(!machine.contains('/'), "port {port} of {machine} cannot be forwarded here");
-        let Some(port_state) = self.port(port) else {
-            return;
-        };
-        let forward = port_state.forwarded.is_none();
+        let forward = !serve::forward::ports(&machine).contains_key(&port);
         if !self.pending.insert(port) {
             return;
         }
@@ -82,27 +86,14 @@ impl Ports {
                     return;
                 }
                 this.pending.remove(&port);
-                match result {
-                    Ok(forwarded) => {
-                        if let Some(port_state) = this.port_mut(port) {
-                            port_state.forwarded = forwarded;
-                        }
-                    }
-                    Err(error) => this.error = Some(error),
+                if let Err(error) = result {
+                    this.error = Some(error);
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
-    }
-
-    fn port(&self, port: u16) -> Option<&serve::Port> {
-        self.network.as_ref()?.ports.iter().find(|entry| entry.port == port)
-    }
-
-    fn port_mut(&mut self, port: u16) -> Option<&mut serve::Port> {
-        self.network.as_mut()?.ports.iter_mut().find(|entry| entry.port == port)
     }
 }
 
@@ -111,7 +102,7 @@ impl Ports {
 async fn ask(name: String, this: WeakEntity<Ports>, cx: &mut AsyncApp) {
     loop {
         let asked = name.clone();
-        let network = cx.background_spawn(async move { network(&asked) }).await;
+        let network = cx.background_spawn(async move { node::network(&asked) }).await;
         let alive = this.update(cx, |this, cx| {
             if this.machine.as_deref() != Some(name.as_str()) {
                 return;
@@ -130,15 +121,5 @@ async fn ask(name: String, this: WeakEntity<Ports>, cx: &mut AsyncApp) {
             return;
         }
         cx.background_executor().timer(POLL_INTERVAL).await;
-    }
-}
-
-/// The addresses and listening ports of `name`, locally or from its node.
-fn network(name: &str) -> Result<Network, String> {
-    match Target::resolve(name)? {
-        Target::Local(instance) => serve::network(&instance.name),
-        Target::Remote { node, name } => node::rpc(&node, &Request::Network { name: name.clone() })?
-            .network
-            .ok_or_else(|| format!("node {} sent no ports of {name}", node.name)),
     }
 }

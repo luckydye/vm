@@ -7,6 +7,7 @@ mod control;
 mod devices;
 mod display;
 mod fuse;
+mod guest;
 mod help;
 mod hypervisor;
 mod instance;

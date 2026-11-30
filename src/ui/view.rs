@@ -291,7 +291,7 @@ impl Workspace {
     /// Keeps a page for each running machine, and the selected machine's
     /// screen open while its page shows it.
     fn follow_machines(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (loaded, found, running, selected, local_running, current) = {
+        let (loaded, found, running, selected, current) = {
             let machines = self.machines.read(cx);
             let is_running = |name: &str| machines.find(name).is_some_and(|machine| machine.vm.running);
             let running: HashSet<String> = machines
@@ -300,15 +300,9 @@ impl Workspace {
                 .filter(|machine| machine.vm.running)
                 .map(|machine| machine.name.clone())
                 .collect();
-            let local_running: Vec<String> = machines
-                .machines
-                .iter()
-                .filter(|machine| machine.node.is_none() && machine.vm.running)
-                .map(|machine| machine.short_name().to_owned())
-                .collect();
             let found = self.selected.as_deref().is_some_and(|name| machines.find(name).is_some());
             let selected = self.selected.clone().filter(|name| is_running(name));
-            (machines.loaded, found, running, selected, local_running, machines.machines.clone())
+            (machines.loaded, found, running, selected, machines.machines.clone())
         };
         // A card fades in when its machine appears, and out when it leaves.
         if loaded {
@@ -316,9 +310,10 @@ impl Workspace {
         }
         // Forwards end with their machine, whether it stopped or is gone.
         if loaded {
+            let running = running.iter().cloned().collect::<Vec<_>>();
             // Off the UI thread, as stopping a forward waits for its listener to close.
             cx.background_spawn(async move {
-                crate::serve::forward::retain(&local_running.iter().map(String::as_str).collect::<Vec<_>>());
+                crate::serve::forward::retain(&running.iter().map(String::as_str).collect::<Vec<_>>());
             })
             .detach();
         }
@@ -1538,11 +1533,12 @@ impl Workspace {
 
     /// The addresses and listening ports of the selected machine at the foot
     /// of the sidebar, with a forward on this computer's loopback for each
-    /// port of a local one.
+    /// port of a machine here or on a node.
     fn render_ports(&self, cx: &mut Context<Self>) -> AnyElement {
         let palette = self.palette;
         let ports = self.ports.read(cx);
-        let local = ports.local();
+        let forwarded_here = ports.forwarded();
+        let on_node = ports.on_node();
         let pending = ports.pending.clone();
         let (network, error) = (ports.network.as_ref(), ports.error.clone());
         let address = network.map(|network| match network.addresses.as_slice() {
@@ -1557,20 +1553,20 @@ impl Workspace {
                     .enumerate()
                     .map(|(index, port)| {
                         let number = port.port;
-                        let forwarded = port.forwarded;
+                        let here = forwarded_here.get(&number).copied();
                         let busy = pending.contains(&number);
-                        let secondary = match forwarded {
-                            Some(local_port) if local => format!("localhost:{local_port}"),
-                            Some(_) => "forwarded on the node".to_owned(),
+                        let secondary = match here {
+                            Some(local_port) => format!("localhost:{local_port}"),
+                            None if on_node && port.forwarded.is_some() => "forwarded on the node".to_owned(),
                             None if port.loopback => "localhost only".to_owned(),
                             None => match network.addresses.first() {
                                 Some(address) => format!("{address}:{number}"),
                                 None => "no IP address yet".to_owned(),
                             },
                         };
-                        let open = match forwarded {
-                            Some(local_port) if local => Some(format!("http://localhost:{local_port}")),
-                            None if !port.loopback && number != 22 => {
+                        let open = match here {
+                            Some(local_port) => Some(format!("http://localhost:{local_port}")),
+                            None if !port.loopback && number != 22 && (!on_node || port.forwarded.is_none()) => {
                                 network.addresses.first().map(|address| format!("http://{address}:{number}"))
                             }
                             _ => None,
@@ -1599,21 +1595,19 @@ impl Workspace {
                                     .into_any_element(),
                                 None => cell.into_any_element(),
                             });
-                        if local {
-                            let (label, icon) = match forwarded {
-                                Some(_) => ("Stop", IconName::Square),
-                                None => ("Forward", IconName::ExternalLink),
-                            };
-                            row = row.child(
-                                port_action(SharedString::from(format!("forward-{number}")), label, icon, palette)
-                                    .when(busy, |button| button.opacity(0.5))
-                                    .when(!busy, |button| {
-                                        button.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.ports.update(cx, |ports, cx| ports.toggle(number, cx));
-                                        }))
-                                    }),
-                            );
-                        }
+                        let (label, icon) = match here {
+                            Some(_) => ("Stop", IconName::Square),
+                            None => ("Forward", IconName::ExternalLink),
+                        };
+                        row = row.child(
+                            port_action(SharedString::from(format!("forward-{number}")), label, icon, palette)
+                                .when(busy, |button| button.opacity(0.5))
+                                .when(!busy, |button| {
+                                    button.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ports.update(cx, |ports, cx| ports.toggle(number, cx));
+                                    }))
+                                }),
+                        );
                         row.into_any_element()
                     })
                     .collect()
@@ -1670,11 +1664,6 @@ impl Workspace {
                                 .text_color(rgb(palette.muted))
                                 .child("Looking for ports…"),
                         )
-                    })
-                    .when(network.is_some() && !local, |list| {
-                        list.child(div().px_2p5().pt_1().text_size(px(11.)).text_color(rgb(palette.faint)).child(
-                            "Forwarding needs the machine on this computer; use vm ssh -L for a node.",
-                        ))
                     })
                     .when_some(error, |list, error| {
                         list.child(div().px_2p5().pt_1().text_size(px(11.)).text_color(rgb(palette.faint)).child(error))

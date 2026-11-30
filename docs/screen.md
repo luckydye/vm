@@ -1,6 +1,6 @@
 # Screen and input
 
-`vm ui` opens a window with the VMs of this machine and every node. It starts, stops, creates and deletes them, and shows the selected VM's screen with mouse, keyboard, sound and clipboard. On Linux it needs a Wayland session. The sidebar shows the selected VM's kind, CPU, memory, disk and display, plus a running VM's addresses and listening ports; click a port to open it in the browser or forward it to this computer's localhost. `⌘B` (`Ctrl+B` on Linux) hides the sidebar. Its light and dark themes follow the host's appearance, in its own chrome, its terminals and the VM's Hyprland desktop, and its pointer follows the shape the VM shows.
+`vm ui` opens a window with the VMs of this machine and every node. It starts, stops, creates and deletes them, and shows the selected VM's screen with mouse, keyboard, sound and clipboard. On Linux it needs a Wayland session. The sidebar shows the selected VM's kind, CPU, memory, disk and display, plus a running VM's addresses and listening ports; click a port to open it in the browser or forward it to this computer's localhost, also for a VM on a node. `⌘B` (`Ctrl+B` on Linux) hides the sidebar. Its light and dark themes follow the host's appearance, in its own chrome, its terminals and the VM's Hyprland desktop, and its pointer follows the shape the VM shows.
 
 ## From the CLI
 

@@ -21,7 +21,7 @@ pub mod tls;
 
 use crate::{
     config::{GUEST_ENVIRONMENT_VARIABLE, Hardware, Mount},
-    instance, protocol, store,
+    guest, instance, protocol, store,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -533,10 +533,14 @@ fn execute(client: &Client, request: Request) -> Result<Reply, String> {
             instance::validate_name(&image, "image")?;
             vm(client, &["save".to_owned(), name, image], &BTreeMap::new()).map(|_| Reply::default())
         }
-        Request::Network { name } => Ok(Reply {
-            network: Some(network(&name)?),
-            ..Reply::default()
-        }),
+        Request::Network { name } => {
+            let mut network = guest::network(&name)?;
+            let forwarded = forward::ports(&name);
+            for port in &mut network.ports {
+                port.forwarded = forwarded.get(&port.port).copied();
+            }
+            Ok(Reply { network: Some(network), ..Reply::default() })
+        }
         Request::Forward { name, port } => {
             instance::validate_name(&name, "VM")?;
             if !instance::Instance::open(&name)?.is_running() {
@@ -576,78 +580,6 @@ pub(crate) fn local_vms() -> Result<(Vec<Vm>, Host), String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok((vms, host()))
-}
-
-/// Loopback ports of the guest's own services: the DNS resolver, and the
-/// agent's registry mirror and store (`REGISTRY_PORT`, `STORE_PORT` in `guest/varmint-agent`).
-const INTERNAL_PORTS: [u16; 3] = [53, 5100, 5101];
-
-/// Asks the guest of VM `name` for its addresses and listening TCP ports.
-pub(crate) fn network(name: &str) -> Result<Network, String> {
-    let addresses = guest_output(name, &["ip", "-j", "-4", "addr", "show", "scope", "global"])?;
-    let addresses: Vec<Value> = serde_json::from_str(&addresses).map_err(|error| format!("unreadable ip output: {error}"))?;
-    let addresses = addresses
-        .iter()
-        .filter_map(|interface| interface["addr_info"].as_array())
-        .flatten()
-        .filter_map(|address| address["local"].as_str().map(str::to_owned))
-        .collect();
-
-    let sockets = guest_output(name, &["ss", "-H", "-t", "-l", "-n"])?;
-    let mut ports: Vec<Port> = sockets
-        .lines()
-        .filter_map(|line| line.split_whitespace().nth(3))
-        .filter_map(|local| local.rsplit_once(':'))
-        .filter_map(|(host, port)| {
-            Some(Port {
-                port: port.parse().ok()?,
-                loopback: host.starts_with("127.") || host.starts_with("[::1]"),
-                forwarded: None,
-            })
-        })
-        .filter(|port| !(port.loopback && INTERNAL_PORTS.contains(&port.port)))
-        .collect();
-    ports.sort();
-    // A port open on all addresses and on loopback counts once, as reachable.
-    ports.dedup_by(|later, earlier| {
-        let same = later.port == earlier.port;
-        if same {
-            earlier.loopback &= later.loopback;
-        }
-        same
-    });
-    let forwarded = forward::ports(name);
-    for port in &mut ports {
-        port.forwarded = forwarded.get(&port.port).copied();
-    }
-    Ok(Network { addresses, ports })
-}
-
-/// Runs `argv` in the guest of VM `name` and returns its stdout.
-fn guest_output(name: &str, argv: &[&str]) -> Result<String, String> {
-    let session = protocol::Session::Exec {
-        argv: argv.iter().map(|arg| (*arg).to_owned()).collect(),
-    };
-    let mut control = attach(name, &protocol::Request::Open { session })?;
-    control
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|error| error.to_string())?;
-    let mut output = Vec::new();
-    loop {
-        let frame = protocol::read_frame(&mut control)
-            .map_err(|error| format!("failed to ask VM {name} for its network: {error}"))?
-            .ok_or_else(|| format!("VM {name} closed the connection"))?;
-        match frame.kind {
-            protocol::kind::DATA => output.extend_from_slice(&frame.payload),
-            protocol::kind::EXIT => {
-                return match <[u8; 4]>::try_from(frame.payload.as_slice()).map(i32::from_le_bytes) {
-                    Ok(0) => Ok(String::from_utf8_lossy(&output).into_owned()),
-                    _ => Err(format!("{} failed in VM {name}", argv[0])),
-                };
-            }
-            _ => {}
-        }
-    }
 }
 
 /// How long `ls` waits for a running VM to answer.

@@ -17,6 +17,7 @@
 //! `attach` request. TLS is used when a CA is configured.
 
 use crate::{
+    guest,
     instance,
     protocol::{self, Reply as ControlReply, Request as ControlRequest},
     serve::{self, Host, Reply, Request, Vm},
@@ -30,7 +31,7 @@ use std::{
     env,
     fs,
     io::{self, BufReader, Read, Write},
-    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         net::UnixStream,
@@ -284,6 +285,13 @@ impl Wire {
             Self::Tcp(stream) => stream.set_write_timeout(timeout),
         }
     }
+
+    pub(crate) fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+        match self {
+            Self::Unix(stream) => stream.shutdown(how),
+            Self::Tcp(stream) => stream.shutdown(how),
+        }
+    }
 }
 
 impl Read for Wire {
@@ -313,7 +321,7 @@ impl Write for Wire {
 
 impl Control {
     /// Sets or clears the timeout for the rest of the connection.
-    fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+    pub(crate) fn set_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.reader.get_ref().set_read_timeout(timeout)?;
         self.writer.set_write_timeout(timeout)
     }
@@ -334,7 +342,10 @@ impl Target {
                     name: vm_name.to_owned(),
                 })
             }
-            None => instance::Instance::open(name).map(Self::Local),
+            None => {
+                instance::validate_name(name, "VM")?;
+                instance::Instance::open(name).map(Self::Local)
+            }
         }
     }
 
@@ -459,6 +470,17 @@ impl Node {
             self.address,
             last_error.map_or_else(|| "no addresses resolved".to_owned(), |error| error.to_string())
         ))
+    }
+}
+
+/// The addresses and listening ports of `name`, with the forwards of the host
+/// that runs it.
+pub(crate) fn network(name: &str) -> Result<serve::Network, String> {
+    match Target::resolve(name)? {
+        Target::Local(instance) => guest::network(&instance.name),
+        Target::Remote { node, name } => rpc(&node, &Request::Network { name })?
+            .network
+            .ok_or_else(|| format!("node {} sent no ports of {name}", node.name)),
     }
 }
 
