@@ -371,9 +371,10 @@ fn read_message(media: &mut Media) -> Result<Message, String> {
             let mut pixels = vec![0; width * height * 4];
             media.reader.read_exact(&mut pixels).map_err(ended)?;
             let canvas = media.canvas.as_mut().expect("the canvas was just set");
+            let frame: &mut [u8] = canvas;
             for (row, pixels) in (y..y + height).zip(pixels.chunks_exact(width * 4)) {
                 let start = (row * screen_width as usize + x) * 4;
-                canvas.as_mut()[start..start + width * 4].copy_from_slice(pixels);
+                frame[start..start + width * 4].copy_from_slice(pixels);
             }
             let bgra = canvas.as_raw().clone();
             Ok(Message::Video(Decoded { width: screen_width, height: screen_height, bgra }))
