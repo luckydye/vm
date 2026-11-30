@@ -478,7 +478,7 @@ impl Node {
 pub(crate) fn network(name: &str) -> Result<serve::Network, String> {
     match Target::resolve(name)? {
         Target::Local(instance) => guest::network(&instance.name),
-        Target::Remote { node, name } => rpc(&node, &Request::Network { name })?
+        Target::Remote { node, name } => rpc(&node, &Request::Network { name: name.clone() })?
             .network
             .ok_or_else(|| format!("node {} sent no ports of {name}", node.name)),
     }
