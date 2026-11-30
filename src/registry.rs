@@ -3,8 +3,8 @@
 //! The guest agent mirrors each registry listed in `~/.vm/registries`,
 //! one host per line, on its loopback. For every repository it pulls, it asks
 //! the host for a bearer token. The host requests one with the credentials
-//! `docker login` saved in `~/.docker/config.json`, scoped to pulling that
-//! repository, so the guest only ever holds short-lived pull tokens.
+//! `docker login` or `podman login` saved, scoped to pulling that repository,
+//! so the guest only ever holds short-lived pull tokens.
 
 use crate::{
     instance,
@@ -114,21 +114,42 @@ fn pull_token(allowed: &[String], registry: &str, repository: &str) -> Result<(S
     ))
 }
 
-/// The base64 `user:password` that `docker login` saved for `registry`.
+/// The base64 `user:password` that `docker login` or `podman login` saved for `registry`.
 fn credentials(registry: &str) -> Result<String, String> {
-    let path = PathBuf::from(env::var_os("HOME").expect("HOME is not set")).join(".docker/config.json");
-    let text = fs::read_to_string(&path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    let config: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))?;
-    config["auths"][registry]["auth"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            format!(
-                "no credentials for {registry} in {}; run docker login {registry}",
-                path.display()
-            )
-        })
+    let home = PathBuf::from(env::var_os("HOME").expect("HOME is not set"));
+    let mut paths = Vec::new();
+    if let Some(path) = env::var_os("REGISTRY_AUTH_FILE") {
+        paths.push(PathBuf::from(path));
+    }
+    if let Some(directory) = env::var_os("DOCKER_CONFIG") {
+        paths.push(PathBuf::from(directory).join("config.json"));
+    }
+    if let Some(directory) = env::var_os("XDG_RUNTIME_DIR") {
+        paths.push(PathBuf::from(directory).join("containers/auth.json"));
+    }
+    paths.push(
+        env::var_os("XDG_CONFIG_HOME")
+            .map_or_else(|| home.join(".config"), PathBuf::from)
+            .join("containers/auth.json"),
+    );
+    paths.push(home.join(".docker/config.json"));
+
+    for path in &paths {
+        if !path.exists() {
+            continue;
+        }
+        let text = fs::read_to_string(path).map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        let config: serde_json::Value =
+            serde_json::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))?;
+        if let Some(auth) = config["auths"][registry]["auth"].as_str() {
+            return Ok(auth.to_owned());
+        }
+    }
+    let searched: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
+    Err(format!(
+        "no credentials for {registry} in {}; run docker login {registry} or podman login {registry}",
+        searched.join(", ")
+    ))
 }
 
 /// Runs curl with its options on stdin, where `ps` does not show them.

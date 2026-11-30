@@ -35,10 +35,10 @@ vm run --env GITHUB_TOKEN
 
 ## Private container registries
 
-Private container registries listed in `~/.vm/registries`, one host per line, can be pulled from in every VM without logging in there. Podman in the VM, which is also its `docker`, pulls them through a mirror on its loopback, which gets a short-lived token for each repository from the host, made with the credentials `docker login` saved on the host. The VM can pull but never push, and the credentials stay on the host:
+Private container registries listed in `~/.vm/registries`, one host per line, can be pulled from in every VM without logging in there. Podman in the VM, which is also its `docker`, pulls them through a mirror on its loopback, which gets a short-lived token for each repository from the host, made with the credentials `docker login` or `podman login` saved on the host. The VM can pull but never push, and the credentials stay on the host:
 
 ```sh
-docker login registry.example.com
+docker login registry.example.com   # or podman login
 echo registry.example.com >> ~/.vm/registries
 vm run "$vm" -- podman pull registry.example.com/team/app
 ```
