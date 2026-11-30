@@ -497,31 +497,47 @@ fn stream_bgra(writer: &UnixStream, audio: bool, context: &Context<'_>) -> io::R
     })
 }
 
-/// Sends the scanout as soon as the guest presents it, as a `RAW` message.
+/// Sends the scanout's changed pixels as they are, as `RAW` messages, for a
+/// client on this host: no encode, no decode, and no wait for a frame tick.
+/// The whole screen is sent first, and again after frames the client missed.
 fn stream_bgra_frames(writer: &Mutex<&UnixStream>, context: &Context<'_>) -> io::Result<()> {
     let mut last_sequence = None;
     let mut pixels = Vec::new();
     while !hung_up(&writer.lock().unwrap()) {
-        let capture = {
+        let (capture, (x, y, width, height)) = {
             let display = context.display.lock().unwrap();
             let (display, _) = display::PRESENTED
                 .wait_timeout_while(display, HANG_UP_CHECK_INTERVAL, |display| last_sequence == Some(display.sequence()))
                 .unwrap();
-            if last_sequence == Some(display.sequence()) {
-                None
-            } else {
-                last_sequence = Some(display.sequence());
-                display.capture()
+            let sequence = display.sequence();
+            if last_sequence == Some(sequence) {
+                continue;
             }
+            let (capture, damage) = display
+                .capture_with_damage()
+                .expect("a presented frame has a configured display");
+            let previous = last_sequence.replace(sequence);
+            let rect = match previous {
+                // Sending only changes keeps the stream small, but a client
+                // that missed a frame needs everything that changed since.
+                Some(previous) if previous.checked_add(1) == Some(sequence) => damage,
+                _ => (0, 0, capture.size().0, capture.size().1),
+            };
+            (capture, rect)
         };
-        let Some(capture) = capture else { continue };
-        let (width, height) = capture.size();
         pixels.resize(width * height * 4, 0);
-        capture.copy_bgra(&mut pixels, width * 4).map_err(io::Error::other)?;
-        let mut header = [0u8; 9];
+        capture
+            .copy_bgra_rect((x, y, width, height), &mut pixels, width * 4)
+            .map_err(io::Error::other)?;
+        let (screen_width, screen_height) = capture.size();
+        let mut header = [0u8; 25];
         header[0] = stream_kind::RAW;
-        header[1..5].copy_from_slice(&(width as u32).to_le_bytes());
-        header[5..9].copy_from_slice(&(height as u32).to_le_bytes());
+        header[1..5].copy_from_slice(&(screen_width as u32).to_le_bytes());
+        header[5..9].copy_from_slice(&(screen_height as u32).to_le_bytes());
+        header[9..13].copy_from_slice(&(x as u32).to_le_bytes());
+        header[13..17].copy_from_slice(&(y as u32).to_le_bytes());
+        header[17..21].copy_from_slice(&(width as u32).to_le_bytes());
+        header[21..25].copy_from_slice(&(height as u32).to_le_bytes());
         let mut writer = writer.lock().unwrap();
         writer.write_all(&header)?;
         writer.write_all(&pixels)?;

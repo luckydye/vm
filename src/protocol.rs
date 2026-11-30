@@ -71,8 +71,10 @@ pub mod kind {
 pub mod stream_kind {
     pub const VIDEO: u8 = 0;
     pub const AUDIO: u8 = 1;
-    /// A frame the client draws itself: a little-endian u32 width and height,
-    /// then that many tightly packed BGRA pixels.
+    /// A frame the client draws itself: a little-endian u32 width and height
+    /// of the screen, the changed rectangle as u32 x, y, width and height,
+    /// then that rectangle's tightly packed BGRA pixels. The first frame and
+    /// any after frames a slow client missed hold the whole screen.
     pub const RAW: u8 = 2;
 }
 
@@ -165,7 +167,7 @@ pub enum Request {
     /// A frame whenever the screen changes, at most `fps` per second, each
     /// starting with little-endian u32 width and height. See [`Codec`].
     /// `audio` adds the guest's sound to H.264 streams. A [`Codec::Bgra`]
-    /// stream sends every frame the guest presents instead of capping at `fps`.
+    /// stream sends the whole screen first, then only what changed.
     Stream {
         fps: u32,
         codec: Codec,

@@ -92,6 +92,14 @@ impl DisplayBuffer {
         })
     }
 
+    /// The scanout and the rectangle that changed with the newest frame, for a
+    /// stream that sends only what changed. [`Self::sequence`] tells whether
+    /// the stream saw every frame, or has to send the whole screen again.
+    pub fn capture_with_damage(&self) -> Option<(Capture, (usize, usize, usize, usize))> {
+        let capture = self.capture()?;
+        Some((capture, self.dirty_rect.expect("a configured display has a dirty rectangle")))
+    }
+
     fn resize(&mut self, width: usize, height: usize) {
         if self.width == width && self.height == height {
             return;
@@ -165,22 +173,8 @@ impl DisplayBuffer {
 
     fn publish_damage(&mut self, iosurface_id: Option<u32>, dirty_rect: (usize, usize, usize, usize)) {
         self.iosurface_id = iosurface_id;
-        self.dirty_rect = Some(match self.dirty_rect {
-            Some(old) => merge_rects(old, dirty_rect),
-            None => dirty_rect,
-        });
+        self.dirty_rect = Some(dirty_rect);
         self.sequence = self.sequence.wrapping_add(1);
         PRESENTED.notify_all();
     }
-}
-
-fn merge_rects(
-    (old_x, old_y, old_width, old_height): (usize, usize, usize, usize),
-    (new_x, new_y, new_width, new_height): (usize, usize, usize, usize),
-) -> (usize, usize, usize, usize) {
-    let x0 = old_x.min(new_x);
-    let y0 = old_y.min(new_y);
-    let x1 = old_x.saturating_add(old_width).max(new_x.saturating_add(new_width));
-    let y1 = old_y.saturating_add(old_height).max(new_y.saturating_add(new_height));
-    (x0, y0, x1 - x0, y1 - y0)
 }

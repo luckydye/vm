@@ -35,9 +35,25 @@ impl Capture {
     /// Copies the BGRA rows into `destination`, whose rows are `stride` bytes apart.
     pub fn copy_bgra(&self, destination: &mut [u8], stride: usize) -> Result<(), String> {
         let (width, height) = self.size();
+        self.copy_bgra_rect((0, 0, width, height), destination, stride)
+    }
+
+    /// Copies the `rect` of the BGRA pixels into `destination`, whose rows are
+    /// `stride` bytes apart.
+    pub fn copy_bgra_rect(
+        &self,
+        (x, y, width, height): (usize, usize, usize, usize),
+        destination: &mut [u8],
+        stride: usize,
+    ) -> Result<(), String> {
+        assert!(
+            destination.len() >= height * stride,
+            "the destination holds fewer rows than the rectangle has"
+        );
         self.with_bgra(|bytes, source_stride| {
-            for (source, destination) in bytes.chunks(source_stride).zip(destination.chunks_mut(stride)).take(height) {
-                destination[..width * 4].copy_from_slice(&source[..width * 4]);
+            for (source_row, destination) in (y..y + height).zip(destination.chunks_mut(stride)) {
+                let start = source_row * source_stride + x * 4;
+                destination[..width * 4].copy_from_slice(&bytes[start..start + width * 4]);
             }
         })
     }

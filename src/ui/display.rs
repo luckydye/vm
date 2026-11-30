@@ -74,6 +74,9 @@ struct Media {
     audio: OpusDecoder,
     sink: PeriodSink,
     periods: u64,
+    /// The screen a raw stream draws into, since it sends only the rectangles
+    /// that changed.
+    canvas: Option<RgbaImage>,
 }
 
 enum Message {
@@ -216,7 +219,7 @@ async fn stream(name: String, sink: PeriodSink, this: WeakEntity<Display>, cx: &
         return "the display closed".to_owned();
     }
     sink.start();
-    let mut media = Media { reader, video: H264Decoder::new(), audio, sink, periods: 0 };
+    let mut media = Media { reader, video: H264Decoder::new(), audio, sink, periods: 0, canvas: None };
     // Reading and decoding run ahead on their own thread, so the next frame
     // decodes while this one is shown, and only the newest frame is shown.
     let (sender, mut frames) = mpsc::channel::<Result<Decoded, String>>();
@@ -348,13 +351,32 @@ fn read_message(media: &mut Media) -> Result<Message, String> {
     media.reader.read_exact(&mut kind).map_err(ended)?;
     match kind[0] {
         stream_kind::RAW => {
-            let mut header = [0u8; 8];
+            // The screen size, then the rectangle that changed.
+            let mut header = [0u8; 24];
             media.reader.read_exact(&mut header).map_err(ended)?;
-            let width = u32::from_le_bytes(header[0..4].try_into().unwrap());
-            let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
-            let mut bgra = vec![0; width as usize * height as usize * 4];
-            media.reader.read_exact(&mut bgra).map_err(ended)?;
-            Ok(Message::Video(Decoded { width, height, bgra }))
+            let at = |offset: usize| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
+            let (screen_width, screen_height) = (at(0), at(4));
+            let (x, y) = (at(8) as usize, at(12) as usize);
+            let (width, height) = (at(16) as usize, at(20) as usize);
+            assert!(width > 0 && height > 0, "the screen stream sent an empty rectangle");
+            let whole = (x, y, width, height) == (0, 0, screen_width as usize, screen_height as usize);
+            if media.canvas.as_ref().is_none_or(|canvas| canvas.dimensions() != (screen_width, screen_height)) {
+                if !whole {
+                    return Err("the screen stream sent a changed rectangle before the whole screen".to_owned());
+                }
+                let canvas = RgbaImage::from_raw(screen_width, screen_height, vec![0; screen_width as usize * screen_height as usize * 4])
+                    .expect("a screen frame holds its width times height pixels");
+                media.canvas = Some(canvas);
+            }
+            let mut pixels = vec![0; width * height * 4];
+            media.reader.read_exact(&mut pixels).map_err(ended)?;
+            let canvas = media.canvas.as_mut().expect("the canvas was just set");
+            for (row, pixels) in (y..y + height).zip(pixels.chunks_exact(width * 4)) {
+                let start = (row * screen_width as usize + x) * 4;
+                canvas.as_mut()[start..start + width * 4].copy_from_slice(pixels);
+            }
+            let bgra = canvas.as_raw().clone();
+            Ok(Message::Video(Decoded { width: screen_width, height: screen_height, bgra }))
         }
         stream_kind::VIDEO => {
             // Width and height, whether it is a keyframe, then the length.
