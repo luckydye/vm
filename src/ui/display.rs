@@ -152,8 +152,10 @@ impl Display {
     }
 
     /// Asks the guest to take the shape of a pane of `pane` device pixels,
-    /// once it has kept that size for a moment.
+    /// once it has kept that size for a moment. Both sides are even, since
+    /// H.264 encodes chroma in 2x2 blocks.
     pub fn fit_to(&mut self, pane: Size<u32>, cx: &mut Context<Self>) {
+        let pane = size(pane.width & !1, pane.height & !1);
         if self.requested == Some(pane) || pane.width == 0 || pane.height == 0 {
             return;
         }
