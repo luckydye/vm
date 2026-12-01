@@ -66,6 +66,57 @@ VMs are reflink clones, so `~/.vm` must be on APFS, Btrfs or XFS.
 
 `vm help` lists every command. `vm COMMAND --help` shows one with its options and examples.
 
+## Set up Claude Code
+
+Claude Code is preinstalled in every VM, but a fresh VM has no login. Create a long-lived token once on the host and export it from your shell profile:
+
+```sh
+claude setup-token                                          # log in, prints a token valid for a year
+echo 'export CLAUDE_CODE_OAUTH_TOKEN=...' >> ~/.zshrc       # or ~/.bashrc
+```
+
+Every `vm run` and `vm ssh` copies `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` into the VM when they are set, so `claude` starts logged in without permission prompts. Copy other variables from your shell with `--env NAME`. Values are never passed as arguments, so `ps` and shell history do not show them:
+
+```sh
+vm run --env GITHUB_TOKEN
+```
+
+## Files
+
+### Mounts
+
+Mounts share host directories over virtio-fs, optionally read-only. Files appear owned by the guest user, changes happen as your host user, and the guest cannot follow symlinks out of a share. Relative guest paths are under `/home/varmint`:
+
+```sh
+vm run --mount ~/project:/work --mount ~/datasets:data:ro
+```
+
+### Seeds
+
+Seeds copy host files or directories into the VM at start, one way: changes in the VM never reach the host. A directory is copied as it is. The contents of the `~/.vm/seeds` directory go into the guest home of every VM, with symlinks followed and file modes kept; pass `--seed HOST:GUEST` for one run. Commands in the guest's `~/bin` are on `PATH`, so a script in `~/.vm/seeds/bin` runs by name:
+
+```sh
+mkdir -p ~/.vm/seeds/.claude ~/.vm/seeds/.ssh ~/.vm/seeds/bin
+ln -s ~/.claude/skills ~/.vm/seeds/.claude/skills
+ln -s ~/.gitconfig ~/.vm/seeds/.gitconfig
+ssh-keygen -t ed25519 -N "" -f ~/.vm/seeds/.ssh/id_ed25519   # a key just for the VMs
+cp ~/bin/lg ~/.vm/seeds/bin/                                 # a host command, available in every VM
+```
+
+### Dropping files
+
+Files dragged from the host onto a terminal or the screen in `vm ui` are uploaded to `/tmp/files` in the guest. A terminal gets their paths inserted at the prompt, shell-quoted; the screen puts them on the guest clipboard and pastes them into the focused program. Directories are not copied this way; mount them instead.
+
+### Private container registries
+
+Private container registries listed in `~/.vm/registries`, one host per line, can be pulled from in every VM without logging in there. Podman in the VM, which is also its `docker`, pulls them through a mirror on its loopback, which gets a short-lived token for each repository from the host, made with the credentials `docker login` or `podman login` saved on the host. The VM can pull but never push, and the credentials stay on the host:
+
+```sh
+docker login registry.example.com   # or podman login
+echo registry.example.com >> ~/.vm/registries
+vm run "$vm" -- podman pull registry.example.com/team/app
+```
+
 ## Platform support
 
 | Platform | Status | Notes |
@@ -85,12 +136,10 @@ VMs are reflink clones, so `~/.vm` must be on APFS, Btrfs or XFS.
 | `Ctrl+V` | `vm ui`, `vm screen`, shells | Paste the host clipboard into the guest |
 | `Ctrl+]` | `vm screen` | Detach |
 
-Files dragged onto a pane from the host are uploaded to `/tmp/files` in the guest. A terminal gets their paths as if typed, and the screen pastes them into the focused program.
-
 ## Docs
 
 * [Getting started](docs/getting-started.md): install, first VM, seeds, mounts, getting work back.
-* [VMs](docs/vms.md), [shells](docs/shells.md), [files](docs/files.md)
+* [VMs](docs/vms.md), [shells](docs/shells.md)
 * [Shared store](docs/store.md), [your own commands](docs/commands.md), [agents over MCP](docs/mcp.md)
 * [Screen and input](docs/screen.md)
 * [Nodes](docs/nodes.md) and [remote provisioning](docs/serve.md)

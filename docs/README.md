@@ -3,7 +3,7 @@
 * [Getting started](getting-started.md): install, first VM, seeds, mounts, getting work back.
 * [VMs](vms.md): lifecycle, hardware, memory, idle suspend, state.
 * [Shells and commands](shells.md): `vm run`, `vm ssh`, ssh hosts, clipboard.
-* [Files](files.md): mounts, seeds, environment, private registries.
+* [Files](../README.md#files): mounts, seeds, environment, private registries.
 * [Shared store](store.md): buckets, versions, audit log.
 * [Your own commands](commands.md): commands in `~/.vm/commands`.
 * [Agents over MCP](mcp.md): `vm mcp` and its tools.
