@@ -334,10 +334,12 @@ EOF_BASHRC
 # virgl OpenGL path offers GL 2.1 / ES 3.0, too little for Chromium. WebGPU
 # stays off: Chromium needs OPAQUE_FD semaphores, which Venus lacks. ANGLE's
 # multisampled render-to-texture emulation allocates images Venus rejects
-# (VK_ERROR_FEATURE_NOT_PRESENT), which loses every WebGL context.
+# (VK_ERROR_FEATURE_NOT_PRESENT), which loses every WebGL context. Chromium's
+# Wayland backend refuses Vulkan and crashes the GPU process until Chromium
+# disables it, so Chromium runs on X11 (Xwayland).
 install -d -m 0755 /etc/chromium.d
 cat > /etc/chromium.d/varmint-gpu <<'EOF_CHROMIUM'
-export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan --disable-angle-features=allowMultisampledRenderToTextureEmulation --ignore-gpu-blocklist"
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=x11 --use-angle=vulkan --enable-features=Vulkan,VulkanFromANGLE,DefaultANGLEVulkan --disable-angle-features=allowMultisampledRenderToTextureEmulation --ignore-gpu-blocklist"
 EOF_CHROMIUM
 
 # Recommended (not managed) policy: the bookmark bar starts hidden, but the
