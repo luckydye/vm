@@ -547,9 +547,15 @@ class Pointer:
     DISPLAY, REGISTRY, SYNC, MANAGER, POINTER = 1, 2, 3, 4, 5
     VERTICAL, HORIZONTAL = 0, 1
     FINGER = 1
+    # Clients apply a finger scroll once the gesture ends, so a pause in the
+    # pans ends it, and pans after that start another.
+    GESTURE_GAP = 0.05
 
     def __init__(self):
         self.connection = None
+        # The axes scrolling since the gesture started, and when it ends.
+        self.axes = set()
+        self.ends_at = None
 
     @staticmethod
     def message(object_id, opcode, *arguments):
@@ -608,14 +614,37 @@ class Pointer:
         """Moves the content by x and y pixels, positive down and right,
         which Wayland sees as a finger scroll the other way."""
         x, y = struct.unpack("<ff", payload)
-        stamp = self.uint(int(time.monotonic() * 1000) & 0xFFFFFFFF)
         axes = [(axis, -value) for axis, value in ((self.VERTICAL, y), (self.HORIZONTAL, x)) if value]
         if not axes:
             return
-        messages = self.message(self.POINTER, 5, self.uint(self.FINGER))
+        stamp = self.uint(int(time.monotonic() * 1000) & 0xFFFFFFFF)
+        messages = b""
         for axis, value in axes:
+            # The source comes after its axis, which is the one the compositor
+            # applies it to, and clients scroll by pixels only from a finger.
             messages += self.message(self.POINTER, 3, stamp, self.uint(axis), struct.pack("=i", round(value * 256)))
+            messages += self.message(self.POINTER, 5, self.uint(self.FINGER))
+            self.axes.add(axis)
         messages += self.message(self.POINTER, 4)
+        self.ends_at = time.monotonic() + self.GESTURE_GAP
+        self.send(messages)
+
+    def wake_time(self):
+        return self.ends_at
+
+    def tick(self, now):
+        if self.ends_at is None or now < self.ends_at:
+            return
+        self.ends_at = None
+        messages = b"".join(
+            self.message(self.POINTER, 6, self.uint(int(time.monotonic() * 1000) & 0xFFFFFFFF), self.uint(axis))
+            for axis in sorted(self.axes)
+        )
+        messages += self.message(self.POINTER, 4)
+        self.axes.clear()
+        self.send(messages)
+
+    def send(self, messages):
         try:
             if self.connection is None:
                 self.connect()
@@ -913,11 +942,13 @@ def main():
     while True:
         readable = [link.fd, wake_read, telemetry.fd] + [fd for stream in streams.values() for fd in stream.outputs]
         writable = [stream.input for stream in streams.values() if stream.pending]
-        wake_times = [t for t in (stream.wake_time() for stream in streams.values()) if t is not None]
+        wake_times = [t for t in [pointer.wake_time()] + [stream.wake_time() for stream in streams.values()]
+                      if t is not None]
         timeout = max(0, min(wake_times) - time.monotonic()) if wake_times else None
         ready_read, ready_write, _ = select.select(readable, writable, [], timeout)
 
         now = time.monotonic()
+        pointer.tick(now)
         for stream in list(streams.values()):
             stream.tick(now)
 
