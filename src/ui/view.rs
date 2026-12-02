@@ -1990,6 +1990,11 @@ impl Workspace {
                 this.drop_files(Pane::Screen, paths.paths().to_vec(), cx);
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                // Cmd shortcuts stay with the window: macOS sends no key up
+                // while Cmd is held, so the guest would keep the key pressed.
+                if cfg!(target_os = "macos") && event.keystroke.modifiers.platform {
+                    return;
+                }
                 // Ctrl+V first puts the host clipboard into the guest's, so it pastes that.
                 if event.keystroke.modifiers.control && event.keystroke.key == "v" && !event.is_held {
                     if let Some(display) = &this.display {
