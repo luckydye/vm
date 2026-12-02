@@ -6,6 +6,7 @@ mod display;
 mod layout;
 mod machines;
 mod ports;
+mod settings;
 mod shell;
 mod shell_view;
 mod theme;
@@ -17,7 +18,7 @@ use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions
 use gpui_component::Root;
 use libghostty_vt::kitty::graphics::{RustPngDecoder, set_png_decoder};
 
-actions!(vm_ui, [ToggleSidebar, Quit]);
+actions!(vm_ui, [ToggleSidebar, OpenSettings, Quit]);
 
 pub fn run() {
     // SAFETY: no terminal exists yet, so no other thread is inside libghostty.
@@ -26,15 +27,18 @@ pub fn run() {
         #[cfg(target_os = "macos")]
         set_application_icon();
         gpui_component::init(cx);
-        theme::apply(cx.window_appearance(), cx);
+        let defaults = theme::DefaultFonts::of(cx);
+        let settings = settings::Settings::load().unwrap_or_else(|error| panic!("{error}"));
+        theme::apply(settings.mode.appearance(cx.window_appearance()), &settings, &defaults, cx);
         // Ctrl keys belong to the machine while its screen or a terminal has
         // focus, so off macOS the window's shortcuts wait outside those panes.
-        let ([sidebar, quit], context) = match cfg!(target_os = "macos") {
-            true => (["cmd-b", "cmd-q"], None),
-            false => (["ctrl-b", "ctrl-q"], Some("!Pane")),
+        let ([sidebar, preferences, quit], context) = match cfg!(target_os = "macos") {
+            true => (["cmd-b", "cmd-,", "cmd-q"], None),
+            false => (["ctrl-b", "ctrl-,", "ctrl-q"], Some("!Pane")),
         };
         cx.bind_keys([
             KeyBinding::new(sidebar, ToggleSidebar, context),
+            KeyBinding::new(preferences, OpenSettings, context),
             KeyBinding::new(quit, Quit, context),
             // gpui-component's Root moves focus on Tab; in a pane it belongs to the machine.
             KeyBinding::new("tab", gpui::NoAction, Some("Pane")),
@@ -58,8 +62,8 @@ pub fn run() {
             window_min_size: Some(size(px(720.), px(480.))),
             ..WindowOptions::default()
         };
-        cx.open_window(options, |window, cx| {
-            let workspace = cx.new(|cx| view::Workspace::new(window, cx));
+        cx.open_window(options, move |window, cx| {
+            let workspace = cx.new(|cx| view::Workspace::new(settings, defaults, window, cx));
             cx.new(|cx| Root::new(workspace, window, cx))
         })
         .expect("failed to open the window");

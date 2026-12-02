@@ -1,10 +1,15 @@
 //! The look of `vm ui`, from the tokens of Shade's gpui theme: layered
 //! surfaces separated by 1px borders instead of shadows, 13px text. Views take
 //! every color, radius and spacing from here, in the light or dark palette of
-//! the host's appearance.
+//! the chosen appearance.
+//!
+//! Sizes are in rems, which gpui-component's root sets to the text size of the
+//! [`Settings`], so the window scales with it. A rem of the default 13px text
+//! is 13px.
 
-use gpui::{App, Pixels, WindowAppearance, px, rgb};
-use gpui_component::{Theme, ThemeMode};
+use super::settings::Settings;
+use gpui::{App, Pixels, Rems, SharedString, WindowAppearance, px, rems, rgb};
+use gpui_component::{ActiveTheme, Theme, ThemeMode};
 
 /// The colors of one appearance.
 #[derive(Clone, Copy)]
@@ -95,31 +100,61 @@ pub const PANEL_RADIUS: Pixels = px(12.);
 pub const CARD_RADIUS: Pixels = px(8.);
 pub const ROW_RADIUS: Pixels = px(6.);
 
-pub const SIDEBAR_WIDTH: Pixels = px(232.);
+/// `pixels` at the default 13px text size, scaled with the chosen one.
+const fn scaled(pixels: f32) -> Rems {
+    rems(pixels / 13.)
+}
+
+pub const SIDEBAR_WIDTH: Rems = scaled(232.);
 /// Space between the window edge, the sidebar and the main pane.
 pub const GAP: Pixels = px(8.);
 /// Room for the traffic lights above the sidebar's content.
 pub const TITLEBAR_HEIGHT: Pixels = px(30.);
 
-pub const TEXT_SIZE: Pixels = px(13.);
+pub const TEXT_SIZE: Rems = scaled(13.);
 /// Secondary text: hardware, states, hints, pills.
-pub const SMALL_TEXT_SIZE: Pixels = px(12.);
+pub const SMALL_TEXT_SIZE: Rems = scaled(12.);
 /// Section labels.
-pub const LABEL_SIZE: Pixels = px(11.);
-pub const HEADING_SIZE: Pixels = px(13.);
-pub const ICON_SIZE: Pixels = px(14.);
+pub const LABEL_SIZE: Rems = scaled(11.);
+pub const HEADING_SIZE: Rems = scaled(13.);
+/// Page and dialog titles.
+pub const TITLE_SIZE: Rems = scaled(16.);
+pub const ICON_SIZE: Rems = scaled(14.);
+/// Icons inside pills and labels.
+pub const SMALL_ICON_SIZE: Rems = scaled(12.);
 /// A row of the sidebar.
-pub const ROW_HEIGHT: Pixels = px(28.);
+pub const ROW_HEIGHT: Rems = scaled(28.);
 /// Inputs, pills and buttons.
-pub const CONTROL_HEIGHT: Pixels = px(26.);
+pub const CONTROL_HEIGHT: Rems = scaled(26.);
+/// The buttons of port rows and host headers.
+pub const SMALL_CONTROL_HEIGHT: Rems = scaled(22.);
+/// A segment inside a segmented control's track.
+pub const SEGMENT_HEIGHT: Rems = scaled(20.);
 
-/// Sets the light or dark theme of the host, and gives gpui-component's
-/// controls, such as text inputs, the same surfaces.
-pub fn apply(appearance: WindowAppearance, cx: &mut App) {
+/// The fonts gpui-component picked for this host, which settings without a
+/// font of their own keep.
+#[derive(Clone)]
+pub struct DefaultFonts {
+    pub ui: SharedString,
+    pub mono: SharedString,
+}
+
+impl DefaultFonts {
+    pub fn of(cx: &App) -> Self {
+        Self { ui: cx.theme().font_family.clone(), mono: cx.theme().mono_font_family.clone() }
+    }
+}
+
+/// Sets the light or dark theme of `appearance` with the fonts and text size
+/// of `settings`, and gives gpui-component's controls, such as text inputs,
+/// the same surfaces.
+pub fn apply(appearance: WindowAppearance, settings: &Settings, defaults: &DefaultFonts, cx: &mut App) {
     let palette = Palette::of(appearance);
     Theme::change(ThemeMode::from(appearance), None, cx);
     Theme::update(cx, |theme| {
-        theme.font_size = TEXT_SIZE;
+        theme.font_size = px(settings.text_size.into());
+        theme.font_family = settings.ui_font.clone().map_or(defaults.ui.clone(), SharedString::from);
+        theme.mono_font_family = settings.terminal_font.clone().map_or(defaults.mono.clone(), SharedString::from);
         theme.radius = ROW_RADIUS;
         theme.radius_lg = CARD_RADIUS;
         theme.shadow = false;

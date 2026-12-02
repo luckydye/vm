@@ -15,24 +15,23 @@ use gpui_component::ActiveTheme;
 use libghostty_vt::mouse;
 use std::{cell::Cell, rc::Rc};
 
-const FONT_SIZE: Pixels = px(13.);
 /// Room between the pane's edge and the grid.
 const PADDING: Pixels = px(12.);
 
 /// The size of one cell in the monospace font.
-fn cell_size(font: &Font, window: &Window) -> (Pixels, Pixels) {
+fn cell_size(font: &Font, font_size: Pixels, window: &Window) -> (Pixels, Pixels) {
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(font);
     let width = text_system
-        .advance(font_id, FONT_SIZE, 'm')
+        .advance(font_id, font_size, 'm')
         .expect("the monospace font has an m")
         .width;
     // The glyphs' own height, not extra leading: block and box characters
     // fill it edge to edge, so rows must meet without gaps. Font metrics give
     // the descent below the baseline as a negative number.
-    let descent = text_system.descent(font_id, FONT_SIZE);
+    let descent = text_system.descent(font_id, font_size);
     assert!(descent <= px(0.), "the font's descent is not below the baseline");
-    let height = (text_system.ascent(font_id, FONT_SIZE) - descent).ceil();
+    let height = (text_system.ascent(font_id, font_size) - descent).ceil();
     (width, height)
 }
 
@@ -47,7 +46,7 @@ pub fn render(
     let state = shell.read(cx);
     let family = cx.theme().mono_font_family.clone();
     let mono = font(family);
-    let (cell_width, line_height) = cell_size(&mono, window);
+    let (cell_width, line_height) = cell_size(&mono, cx.theme().font_size, window);
     let background = state.grid.background;
     let ended = state.ended.clone();
     let (keys, scrolls, resizes) = (shell.clone(), shell.clone(), shell.clone());
@@ -219,6 +218,7 @@ fn paint(
     // Edges snap to device pixels so neighbouring cells meet without seams.
     let scale = window.scale_factor();
     let snap = |value: Pixels| px((f32::from(value) * scale).round() / scale);
+    let font_size = cx.theme().font_size;
     paint_images(&grid.images, 0, origin, (cell_width, line_height), window);
     // Each run is shaped on its own and placed at its column, so a glyph
     // from a fallback font of another width can't shift the rest of the row.
@@ -259,7 +259,7 @@ fn paint(
             };
             let line = window
                 .text_system()
-                .shape_line(SharedString::from(text.to_owned()), FONT_SIZE, &[style], Some(cell_width));
+                .shape_line(SharedString::from(text.to_owned()), font_size, &[style], Some(cell_width));
             shaped.push((at, line, run.selected));
         }
     }

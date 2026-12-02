@@ -5,12 +5,13 @@
 //! user does.
 
 use super::{
-    ToggleSidebar,
+    OpenSettings, ToggleSidebar,
     appearance,
     display::{self, Display},
     layout::{self, Axis, Node, Pane, Step},
     machines::{self, Machine, Machines, NewMachine, Notice, PRESETS, Preset, Tone},
     ports::Ports,
+    settings::{Mode, Settings, TEXT_SIZES},
     shell::{Shell, ShellEvent},
     shell_view,
     theme::{self, *},
@@ -31,10 +32,12 @@ use gpui::{
     canvas, div, ease_out_quint, img, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
-    Icon, Sizable, ThemeMode, WindowExt,
+    Icon, IndexPath, Sizable, ThemeMode, WindowExt,
     button::{Button, ButtonRounded, ButtonVariant},
     input::{Input, InputEvent as TextEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
+    searchable_list::SearchableVec,
+    select::{Select, SelectEvent, SelectState},
     tooltip::Tooltip,
 };
 use gpui_kit_assets::IconName;
@@ -103,6 +106,9 @@ struct Page {
     _subscriptions: Vec<Subscription>,
 }
 
+/// A choice of one of the host's font families.
+type FontSelect = SelectState<SearchableVec<SharedString>>;
+
 /// A divider being dragged.
 struct Resizing {
     path: Vec<Step>,
@@ -141,7 +147,14 @@ pub struct Workspace {
     /// turning a dragged divider's position into a ratio.
     splits: Rc<RefCell<HashMap<Vec<Step>, Bounds<Pixels>>>>,
     sidebar_open: bool,
-    /// The host's appearance, whose palette colors the window.
+    /// Whether the main pane shows the settings instead of the overview.
+    settings_shown: bool,
+    settings: Settings,
+    /// The fonts of settings without a font of their own.
+    default_fonts: DefaultFonts,
+    ui_font: Entity<FontSelect>,
+    terminal_font: Entity<FontSelect>,
+    /// The chosen appearance, whose palette colors the window.
     palette: Palette,
     /// Whether that appearance is dark, for the guests' desktops. Shared with
     /// the sends in flight, so a change while they run reaches them too.
@@ -168,7 +181,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(settings: Settings, default_fonts: DefaultFonts, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let machines = cx.new(Machines::new);
         let thumbnails = cx.new(Thumbnails::new);
         let ports = cx.new(Ports::new);
@@ -178,6 +191,24 @@ impl Workspace {
         let host_token =
             cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("The node's serve token"));
         let host_ca = cx.new(|cx| InputState::new(window, cx).placeholder("~/.vm/tls/mini-ca.pem (optional)"));
+        let families: Vec<SharedString> = cx
+            .text_system()
+            .all_font_names()
+            .into_iter()
+            // Names with a dot are the platform's hidden fonts, such as `.SystemUIFont`.
+            .filter(|family| !family.starts_with('.'))
+            .map(SharedString::from)
+            .collect();
+        let font_select = |chosen: &Option<String>, window: &mut Window, cx: &mut Context<Self>| {
+            let index = chosen
+                .as_deref()
+                .and_then(|chosen| families.iter().position(|family| family == chosen))
+                .map(IndexPath::new);
+            let families = SearchableVec::new(families.clone());
+            cx.new(|cx| SelectState::new(families, index, window, cx).searchable(true))
+        };
+        let ui_font = font_select(&settings.ui_font, window, cx);
+        let terminal_font = font_select(&settings.terminal_font, window, cx);
         let appearance = {
             let this = cx.entity().downgrade();
             window.observe_window_appearance(move |window, cx| {
@@ -196,7 +227,22 @@ impl Workspace {
                     _ => cx.notify(),
                 }
             }),
+            cx.subscribe_in(&ui_font, window, |this, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                let SelectEvent::Confirm(family) = event;
+                let family = family.as_ref().map(SharedString::to_string);
+                this.change_settings(|settings| settings.ui_font = family, window, cx);
+            }),
+            cx.subscribe_in(
+                &terminal_font,
+                window,
+                |this, _, event: &SelectEvent<SearchableVec<SharedString>>, window, cx| {
+                    let SelectEvent::Confirm(family) = event;
+                    let family = family.as_ref().map(SharedString::to_string);
+                    this.change_settings(|settings| settings.terminal_font = family, window, cx);
+                },
+            ),
         ];
+        let appearance = settings.mode.appearance(window.appearance());
         Self {
             machines,
             thumbnails,
@@ -211,8 +257,13 @@ impl Workspace {
             resizing: None,
             splits: Rc::new(RefCell::new(HashMap::new())),
             sidebar_open: true,
-            palette: Palette::of(window.appearance()),
-            dark: Rc::new(Cell::new(ThemeMode::from(window.appearance()).is_dark())),
+            settings_shown: false,
+            settings,
+            default_fonts,
+            ui_font,
+            terminal_font,
+            palette: Palette::of(appearance),
+            dark: Rc::new(Cell::new(ThemeMode::from(appearance).is_dark())),
             themed: HashSet::new(),
             new_name,
             new_preset: PRESETS[1],
@@ -232,6 +283,7 @@ impl Workspace {
 
     fn select(&mut self, name: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = name;
+        self.settings_shown = false;
         self.display = None;
         self.follow_machines(window, cx);
     }
@@ -323,7 +375,7 @@ impl Workspace {
             self.selected = None;
         }
         // Previews refresh only while the overview shows them.
-        match self.selected.is_none() {
+        match self.selected.is_none() && !self.settings_shown {
             true => {
                 let previewed = running.iter().cloned().collect::<Vec<_>>();
                 let fading: Vec<String> =
@@ -489,20 +541,40 @@ impl Workspace {
         self.follow_machines(window, cx);
     }
 
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = None;
+        self.display = None;
+        self.settings_shown = true;
+        self.follow_machines(window, cx);
+    }
+
+    /// Changes the settings with `edit`, saves them and shows the window in them.
+    fn change_settings(&mut self, edit: impl FnOnce(&mut Settings), window: &mut Window, cx: &mut Context<Self>) {
+        edit(&mut self.settings);
+        if let Err(error) = self.settings.save() {
+            self.machines.update(cx, |machines, cx| machines.fail(error, cx));
+        }
+        self.follow_appearance(window, cx);
+    }
+
     /// Repaints the window, its terminals and the guests' desktops in the
-    /// host's new appearance.
+    /// chosen appearance, after it or the host's changed.
     fn follow_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let palette = Palette::of(window.appearance());
+        let appearance = self.settings.mode.appearance(window.appearance());
+        let palette = Palette::of(appearance);
         self.palette = palette;
-        self.dark.set(ThemeMode::from(window.appearance()).is_dark());
+        let dark = ThemeMode::from(appearance).is_dark();
+        let repaint_guests = self.dark.replace(dark) != dark;
         for page in self.pages.values() {
             for (shell, _) in page.shells.values() {
                 shell.update(cx, |shell, cx| shell.set_palette(palette, cx));
             }
         }
-        self.themed.clear();
-        self.show_appearances(cx);
-        theme::apply(window.appearance(), cx);
+        if repaint_guests {
+            self.themed.clear();
+            self.show_appearances(cx);
+        }
+        theme::apply(appearance, &self.settings, &self.default_fonts, cx);
         cx.notify();
     }
 
@@ -589,6 +661,7 @@ impl Render for Workspace {
             .id("workspace")
             .key_context("Workspace")
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::open_settings))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.resize(event.position, cx)))
             .on_mouse_up(
                 MouseButton::Left,
@@ -620,9 +693,10 @@ impl Render for Workspace {
                     .flex()
                     .flex_col()
                     .child(self.render_toolbar(cx))
-                    .child(match self.selected.clone() {
-                        Some(name) => self.render_machine(&name, window, cx),
-                        None => self.render_overview(cx),
+                    .child(match (self.selected.clone(), self.settings_shown) {
+                        (Some(name), _) => self.render_machine(&name, window, cx),
+                        (None, true) => self.render_settings(cx),
+                        (None, false) => self.render_overview(cx),
                     }),
             )
             .children(self.machines.read(cx).notice.as_ref().map(|notice| render_notice(notice, &self.machines, palette)))
@@ -683,8 +757,16 @@ impl Workspace {
                         "overview",
                         IconName::LayoutDashboard,
                         "Overview",
-                        self.selected.is_none(),
+                        self.selected.is_none() && !self.settings_shown,
                         cx.listener(|this, _, window, cx| this.select(None, window, cx)),
+                        palette,
+                    ))
+                    .child(nav_row(
+                        "settings",
+                        IconName::Settings2,
+                        "Settings",
+                        self.settings_shown,
+                        cx.listener(|this, _, window, cx| this.open_settings(&OpenSettings, window, cx)),
                         palette,
                     )),
             )
@@ -799,7 +881,7 @@ impl Workspace {
                     palette,
                 ))
                 // The sidebar's way back to the overview, while it is hidden.
-                .when(machine.is_some(), |bar| {
+                .when(machine.is_some() || self.settings_shown, |bar| {
                     bar.child(icon_button(
                         "back-to-overview",
                         IconName::ChevronLeft,
@@ -985,7 +1067,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::new(icon).size(px(12.)).text_color(rgb(palette.faint)))
+                    .child(Icon::new(icon).size(SMALL_ICON_SIZE).text_color(rgb(palette.faint)))
                     .child(
                         div()
                             .flex_1()
@@ -1320,7 +1402,8 @@ impl Workspace {
         Button::new("host")
             .outline()
             .small()
-            .rounded(ButtonRounded::Size(CONTROL_HEIGHT))
+            // Fully rounded at any text size.
+            .rounded(ButtonRounded::Size(px(999.)))
             .h(CONTROL_HEIGHT)
             .icon(Icon::new(IconName::Cpu).size(ICON_SIZE))
             .label(host_label(&selected))
@@ -1393,7 +1476,7 @@ impl Workspace {
                 .content(move |content, _, _| {
                     content
                         .gap_3()
-                        .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::MEDIUM).child(title))
+                        .child(div().text_size(TITLE_SIZE).font_weight(gpui::FontWeight::MEDIUM).child(title))
                         .child(host_field("Name", &name_input, false, palette))
                         .child(host_field("Address", &address_input, false, palette))
                         .child(host_field("Token", &token_input, true, palette))
@@ -1459,6 +1542,102 @@ impl Workspace {
 
 fn host_label(node: &Option<String>) -> String {
     node.clone().unwrap_or_else(|| "Local".to_owned())
+}
+
+// The settings page.
+impl Workspace {
+    fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = self.palette;
+        let settings = &self.settings;
+        let ui_family = settings.ui_font.clone().map_or(self.default_fonts.ui.clone(), SharedString::from);
+        let mono_family = settings.terminal_font.clone().map_or(self.default_fonts.mono.clone(), SharedString::from);
+        let modes = segmented(
+            Mode::ALL.map(|mode| {
+                segment(SharedString::from(format!("mode-{}", mode.label())), mode.label(), settings.mode == mode, palette)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_settings(|settings| settings.mode = mode, window, cx)
+                    }))
+            }),
+            palette,
+        );
+        let sizes = segmented(
+            TEXT_SIZES.map(|size| {
+                segment(SharedString::from(format!("text-size-{size}")), size.to_string(), settings.text_size == size, palette)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_settings(|settings| settings.text_size = size, window, cx)
+                    }))
+            }),
+            palette,
+        );
+        let font_select = |id: &'static str, state: &Entity<FontSelect>, default: &SharedString| {
+            Select::new(state)
+                .id(id)
+                .small()
+                .w(px(220.))
+                .cleanable(true)
+                .placeholder(SharedString::from(format!("Default ({default})")))
+                .search_placeholder("Search fonts")
+        };
+        div()
+            .id("settings")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(20.))
+            .pb(px(20.))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(640.))
+                    .mx_auto()
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(div().text_size(TITLE_SIZE).font_weight(gpui::FontWeight::MEDIUM).child("Settings"))
+                    .child(settings_section(
+                        "Appearance",
+                        [
+                            settings_row(
+                                "Theme",
+                                div().child("System follows this computer's light or dark mode. Machines' desktops follow too."),
+                                modes,
+                                palette,
+                            ),
+                            settings_row(
+                                "Text size",
+                                div().child("The window and its terminals scale with it."),
+                                sizes,
+                                palette,
+                            ),
+                        ],
+                        palette,
+                    ))
+                    .child(settings_section(
+                        "Fonts",
+                        [
+                            settings_row(
+                                "Interface",
+                                div().font_family(ui_family).child("The quick brown fox jumps over the lazy dog"),
+                                font_select("ui-font", &self.ui_font, &self.default_fonts.ui),
+                                palette,
+                            ),
+                            settings_row(
+                                "Terminal",
+                                div().font_family(mono_family).child("fn main() { println!(\"0O 1lI\"); }"),
+                                font_select("terminal-font", &self.terminal_font, &self.default_fonts.mono),
+                                palette,
+                            ),
+                        ],
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .text_size(SMALL_TEXT_SIZE)
+                            .text_color(rgb(palette.faint))
+                            .child(format!("Saved in {}", machines::home_relative(&Settings::path()))),
+                    ),
+            )
+            .into_any_element()
+    }
 }
 
 // The machine page.
@@ -1579,7 +1758,7 @@ impl Workspace {
                             .flex_col()
                             .gap_0p5()
                             .child(div().font_weight(gpui::FontWeight::MEDIUM).child(number.to_string()))
-                            .child(div().text_size(px(11.)).text_color(rgb(palette.muted)).truncate().child(secondary));
+                            .child(div().text_size(LABEL_SIZE).text_color(rgb(palette.muted)).truncate().child(secondary));
                         let mut row = div()
                             .px_2p5()
                             .py_1()
@@ -1628,7 +1807,7 @@ impl Workspace {
             .pb_2()
             .child(div().px_2p5().pb_1().text_size(LABEL_SIZE).text_color(rgb(palette.faint)).child("Ports"))
             .children(address.map(|address| {
-                div().px_2p5().text_size(px(11.)).text_color(rgb(palette.muted)).truncate().child(address)
+                div().px_2p5().text_size(LABEL_SIZE).text_color(rgb(palette.muted)).truncate().child(address)
             }))
             .child(
                 div()
@@ -1649,7 +1828,7 @@ impl Workspace {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(LABEL_SIZE)
                                         .text_color(rgb(palette.faint))
                                         .child("Servers started inside the machine appear here."),
                                 ),
@@ -1666,7 +1845,7 @@ impl Workspace {
                         )
                     })
                     .when_some(error, |list, error| {
-                        list.child(div().px_2p5().pt_1().text_size(px(11.)).text_color(rgb(palette.faint)).child(error))
+                        list.child(div().px_2p5().pt_1().text_size(LABEL_SIZE).text_color(rgb(palette.faint)).child(error))
                     }),
             )
             .into_any_element()
@@ -1986,7 +2165,7 @@ fn render_notice(notice: &Notice, machines: &Entity<Machines>, palette: Palette)
                 .cursor_pointer()
                 .text_color(color)
                 .child(div().flex_1().child(notice.text.clone()))
-                .child(Icon::new(IconName::Close).size(px(12.)).text_color(rgb(palette.muted)))
+                .child(Icon::new(IconName::Close).size(SMALL_ICON_SIZE).text_color(rgb(palette.muted)))
                 .on_click(move |_, _, cx| machines.update(cx, |machines, cx| machines.dismiss_notice(cx))),
         )
 }
@@ -2002,6 +2181,38 @@ fn heading(text: &'static str, palette: Palette) -> impl IntoElement {
 
 fn section_label(text: &'static str, palette: Palette) -> impl IntoElement {
     div().px_2p5().pt_3().pb_1().text_size(LABEL_SIZE).text_color(rgb(palette.faint)).child(text)
+}
+
+/// A titled card of settings rows, separated by hairlines.
+fn settings_section(title: &'static str, rows: impl IntoIterator<Item = gpui::Div>, palette: Palette) -> impl IntoElement {
+    div().flex().flex_col().gap_2p5().child(heading(title, palette)).child(
+        card(palette).border_1().border_color(rgb(palette.border)).children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(index, row)| row.when(index > 0, |row| row.border_t_1().border_color(rgb(palette.divider)))),
+        ),
+    )
+}
+
+/// One setting: its name over a description on the left, its control on the right.
+fn settings_row(title: &'static str, description: gpui::Div, control: impl IntoElement, palette: Palette) -> gpui::Div {
+    div()
+        .px_4()
+        .py_3()
+        .flex()
+        .items_center()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().font_weight(gpui::FontWeight::MEDIUM).child(title))
+                .child(description.text_size(SMALL_TEXT_SIZE).text_color(rgb(palette.muted))),
+        )
+        .child(div().flex_none().child(control))
 }
 
 fn card(palette: Palette) -> gpui::Div {
@@ -2080,7 +2291,7 @@ fn pill(
         .when(busy, |pill| pill.opacity(0.5))
         .when(!busy, |pill| pill.cursor_pointer().hover(|pill| pill.bg(rgb(palette.hover))))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .children(icon.map(|icon| Icon::new(icon).size(px(12.))))
+        .children(icon.map(|icon| Icon::new(icon).size(SMALL_ICON_SIZE)))
         .child(label.into())
 }
 
@@ -2106,7 +2317,7 @@ fn segment(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(CONTROL_HEIGHT - px(6.))
+        .h(SEGMENT_HEIGHT)
         .px_2p5()
         .flex()
         .items_center()
@@ -2151,7 +2362,7 @@ fn folder_label(folders: String, palette: Palette) -> impl IntoElement {
         .gap_1()
         .text_size(SMALL_TEXT_SIZE)
         .text_color(rgb(palette.faint))
-        .child(Icon::new(IconName::Folder).size(px(12.)))
+        .child(Icon::new(IconName::Folder).size(SMALL_ICON_SIZE))
         .child(div().truncate().child(folders))
 }
 
@@ -2175,7 +2386,7 @@ fn quiet_button(
         .text_color(rgb(palette.muted))
         .cursor_pointer()
         .hover(|button| button.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
-        .child(Icon::new(icon).size(px(12.)))
+        .child(Icon::new(icon).size(SMALL_ICON_SIZE))
         .child(label.into())
 }
 
@@ -2190,7 +2401,7 @@ fn port_action(
     div()
         .id(id)
         .flex_none()
-        .h(px(22.))
+        .h(SMALL_CONTROL_HEIGHT)
         .px_2()
         .flex()
         .items_center()
@@ -2198,11 +2409,11 @@ fn port_action(
         .rounded_full()
         .border_1()
         .border_color(rgb(palette.border))
-        .text_size(px(11.))
+        .text_size(LABEL_SIZE)
         .text_color(rgb(palette.muted))
         .cursor_pointer()
         .hover(|button| button.bg(rgb(palette.hover)).text_color(rgb(palette.text)))
-        .child(Icon::new(icon).size(px(11.)))
+        .child(Icon::new(icon).size(LABEL_SIZE))
         .child(label)
 }
 
@@ -2245,7 +2456,7 @@ fn folder_chip(
         .rounded_full()
         .text_size(SMALL_TEXT_SIZE)
         .bg(rgb(palette.selected))
-        .child(Icon::new(IconName::Folder).size(px(12.)).flex_none())
+        .child(Icon::new(IconName::Folder).size(SMALL_ICON_SIZE).flex_none())
         .child(div().min_w_0().truncate().child(machines::home_relative(folder)))
         .child(icon_button("clear-folder", IconName::Close, on_clear, palette))
         .into_any_element()
@@ -2271,7 +2482,7 @@ fn folder_line(folders: &str, palette: Palette) -> impl IntoElement {
         .gap_1()
         .text_size(SMALL_TEXT_SIZE)
         .text_color(rgb(palette.muted))
-        .child(Icon::new(IconName::Folder).size(px(11.)).flex_none().text_color(rgb(palette.faint)))
+        .child(Icon::new(IconName::Folder).size(LABEL_SIZE).flex_none().text_color(rgb(palette.faint)))
         .child(div().flex_1().min_w_0().truncate().child(folders.to_owned()))
 }
 
