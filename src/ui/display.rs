@@ -32,6 +32,9 @@ const FPS: u32 = 60;
 /// How long the pane keeps a size before the guest is asked to take it, so
 /// dragging the window does not resize the guest on every step.
 const RESIZE_DELAY: Duration = Duration::from_millis(300);
+/// How long to wait before opening the cursor stream again, which a restarted
+/// guest agent ends.
+const CURSOR_RETRY: Duration = Duration::from_millis(500);
 
 /// The guest program that prints the pointer shape Hyprland shows.
 const CURSOR: &str = "/usr/local/libexec/varmint-cursor";
@@ -291,49 +294,55 @@ async fn stream(name: String, sink: PeriodSink, this: WeakEntity<Display>, cx: &
 }
 
 /// Sends the pointer shape the guest shows, so the host can draw it while the
-/// guest keeps its own cursor out of the screen.
+/// guest keeps its own cursor out of the screen. A restarted guest agent ends
+/// the stream, so this opens another one, as the shape would otherwise stay
+/// stuck at the last one the host saw.
 async fn stream_cursor(name: String, this: WeakEntity<Display>, cx: &mut AsyncApp) {
-    let opened = cx
-        .background_spawn(async move {
-            let target = Target::resolve(&name)?;
-            node::request(&target, &Request::Open { session: Session::Exec { argv: vec![CURSOR.to_owned()] } })
-        })
-        .await;
-    let Ok(control) = opened else {
-        return;
-    };
-    let mut reader = control.reader;
-    let mut pending = String::new();
     loop {
-        let (frame, returned) = cx
+        let machine = name.clone();
+        let opened = cx
             .background_spawn(async move {
-                let frame = read_frame(&mut reader);
-                (frame, reader)
+                let target = Target::resolve(&machine)?;
+                node::request(&target, &Request::Open { session: Session::Exec { argv: vec![CURSOR.to_owned()] } })
             })
             .await;
-        reader = returned;
-        let frame = match frame {
-            Ok(Some(frame)) => frame,
-            _ => return,
-        };
-        match frame.kind {
-            kind::DATA => {
-                pending.push_str(&String::from_utf8_lossy(&frame.payload));
-                while let Some(end) = pending.find('\n') {
-                    let line: String = pending.drain(..=end).collect();
-                    let cursor = cursor_style(line.trim_end());
-                    this.update(cx, |this, cx| {
-                        if this.cursor != cursor {
-                            this.cursor = cursor;
-                            cx.notify();
-                        }
+        if let Ok(control) = opened {
+            let mut reader = control.reader;
+            let mut pending = String::new();
+            loop {
+                let (frame, returned) = cx
+                    .background_spawn(async move {
+                        let frame = read_frame(&mut reader);
+                        (frame, reader)
                     })
-                    .ok();
+                    .await;
+                reader = returned;
+                let Ok(Some(frame)) = frame else { break };
+                match frame.kind {
+                    kind::DATA => {
+                        pending.push_str(&String::from_utf8_lossy(&frame.payload));
+                        while let Some(end) = pending.find('\n') {
+                            let line: String = pending.drain(..=end).collect();
+                            let cursor = cursor_style(line.trim_end());
+                            if this
+                                .update(cx, |this, cx| {
+                                    if this.cursor != cursor {
+                                        this.cursor = cursor;
+                                        cx.notify();
+                                    }
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                    kind::EXIT => break,
+                    _ => {}
                 }
             }
-            kind::EXIT => return,
-            _ => {}
         }
+        cx.background_executor().timer(CURSOR_RETRY).await;
     }
 }
 
