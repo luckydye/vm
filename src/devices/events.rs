@@ -19,7 +19,7 @@ pub enum RuntimeInputEvent {
     },
     Scroll {
         horizontal: bool,
-        value: i32,
+        value: f32,
     },
 }
 

@@ -28,7 +28,7 @@ use crate::{
 use gpui::{
     Animation, AnimationExt, AnyElement, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, Hsla,
     KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, ScrollDelta, ScrollEvent, SharedString, Subscription, Window,
+    MouseUpEvent, ObjectFit, PathPromptOptions, Pixels, ScrollEvent, SharedString, Subscription, Window,
     canvas, div, ease_out_quint, img, prelude::*, px, rgb, rgba, size,
 };
 use gpui_component::{
@@ -2035,15 +2035,13 @@ impl Workspace {
                 }
             }))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
-                let (x, y) = match event.delta {
-                    ScrollDelta::Lines(lines) => (lines.x, lines.y),
-                    ScrollDelta::Pixels(pixels) => (f32::from(pixels.x) / 32., f32::from(pixels.y) / 32.),
-                };
-                for (value, horizontal) in [(y, false), (x, true)] {
-                    let value = value.round() as i32;
-                    if value != 0 {
-                        this.send(InputEvent::Scroll { value, horizontal }, cx);
-                    }
+                let Some(shown) = &this.display else { return };
+                let screen = shown.read(cx).screen;
+                if screen.width == 0 {
+                    return;
+                }
+                for input in display::guest_scroll(event.delta, this.drawn.get(), screen) {
+                    this.send(input, cx);
                 }
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {

@@ -65,6 +65,9 @@ pub mod kind {
     /// A pty's pixel size for the program that asks: cols, rows, width and
     /// height, each a little-endian u16.
     pub const RESIZE_PIXELS: u8 = 19;
+    /// An [`super::InputEvent::Pan`] for the guest's compositor: x and y,
+    /// each a little-endian f32.
+    pub const PAN: u8 = 20;
 }
 
 /// The kinds of messages in an H.264 [`Request::Stream`].
@@ -217,7 +220,11 @@ pub enum InputEvent {
     Move { x: u32, y: u32 },
     Button { button: u16, down: bool },
     Key { code: u16, down: bool },
-    Scroll { value: i32, horizontal: bool },
+    /// Mouse wheel steps, which may be fractions of a notch.
+    Scroll { value: f32, horizontal: bool },
+    /// A trackpad scroll in guest pixels, by how far the content moves:
+    /// positive moves it down or right.
+    Pan { x: f32, y: f32 },
 }
 
 #[derive(Serialize, Deserialize)]

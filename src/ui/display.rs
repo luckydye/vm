@@ -16,8 +16,8 @@ use crate::{
     virtio::input::keys::{KEY_LEFTCTRL, KEY_V},
 };
 use gpui::{
-    AppContext, AsyncApp, Bounds, Context, CursorStyle, Pixels, Point, RenderImage, Size, Task, WeakEntity, point,
-    size,
+    AppContext, AsyncApp, Bounds, Context, CursorStyle, Pixels, Point, RenderImage, ScrollDelta, Size, Task, WeakEntity,
+    point, size,
 };
 use image::{Frame, RgbaImage};
 use std::{
@@ -194,6 +194,22 @@ pub fn guest_position(position: Point<Pixels>, drawn: Bounds<Pixels>, screen: Si
     InputEvent::Move {
         x: (x * (screen.width - 1) as f32).round() as u32,
         y: (y * (screen.height - 1) as f32).round() as u32,
+    }
+}
+
+/// The guest input for a host scroll over a frame of `screen` drawn at
+/// `drawn`: trackpad pixels as a pan in guest pixels, wheel lines as steps.
+pub fn guest_scroll(delta: ScrollDelta, drawn: Bounds<Pixels>, screen: Size<u32>) -> Vec<InputEvent> {
+    match delta {
+        ScrollDelta::Pixels(pixels) => vec![InputEvent::Pan {
+            x: pixels.x / drawn.size.width * screen.width as f32,
+            y: pixels.y / drawn.size.height * screen.height as f32,
+        }],
+        ScrollDelta::Lines(lines) => [(lines.y, false), (lines.x, true)]
+            .into_iter()
+            .filter(|(value, _)| *value != 0.)
+            .map(|(value, horizontal)| InputEvent::Scroll { value, horizontal })
+            .collect(),
     }
 }
 

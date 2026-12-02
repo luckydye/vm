@@ -499,10 +499,10 @@ fn mouse_events(params: &str, final_byte: u8, geometry: Option<Geometry>) -> Vec
     let button_bits = button & 0b11;
     if button & 64 != 0 {
         let (value, horizontal) = match button_bits {
-            0 => (1, false),
-            1 => (-1, false),
-            2 => (-1, true),
-            _ => (1, true),
+            0 => (1.0, false),
+            1 => (-1.0, false),
+            2 => (-1.0, true),
+            _ => (1.0, true),
         };
         return vec![position, InputEvent::Scroll { value, horizontal }];
     }

@@ -35,7 +35,7 @@ INSTRUCTIONS = "/usr/local/libexec/varmint-instructions"
 HOST_ENVIRONMENT = {}
 HEADER = struct.Struct("<IBI")
 (OPEN, DATA, STDERR, EOF, EXIT, RESIZE, HELLO, SETUP, CLOSE, SETUP_DONE, TELEMETRY, REGISTRY_TOKEN,
- STORE, STORE_DATA, CLIPBOARD_IMAGE, CLIPBOARD_TEXT, CLIPBOARD_PASTED, TIME, RESIZE_PIXELS) = range(1, 20)
+ STORE, STORE_DATA, CLIPBOARD_IMAGE, CLIPBOARD_TEXT, CLIPBOARD_PASTED, TIME, RESIZE_PIXELS, PAN) = range(1, 21)
 REGISTRY_PORT = 5100
 STORE_PORT = 5101
 # Bytes per frame of a store request's body, store::CHUNK.
@@ -534,6 +534,99 @@ class StoreHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
+class Pointer:
+    """Scrolls by pixels, as a trackpad does, through the compositor's
+    zwlr_virtual_pointer_v1, since evdev devices only know wheel notches.
+
+    Speaks the Wayland wire protocol: messages are a u32 object id, a u32 of
+    the size in bytes above the opcode and then the arguments, native endian.
+    """
+
+    INTERFACE = "zwlr_virtual_pointer_manager_v1"
+    # Object ids this client allocates, one connection each.
+    DISPLAY, REGISTRY, SYNC, MANAGER, POINTER = 1, 2, 3, 4, 5
+    VERTICAL, HORIZONTAL = 0, 1
+    FINGER = 1
+
+    def __init__(self):
+        self.connection = None
+
+    @staticmethod
+    def message(object_id, opcode, *arguments):
+        body = b"".join(arguments)
+        return struct.pack("=II", object_id, (8 + len(body)) << 16 | opcode) + body
+
+    @staticmethod
+    def uint(value):
+        return struct.pack("=I", value)
+
+    @staticmethod
+    def string(value):
+        data = value.encode() + b"\0"
+        return struct.pack("=I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+    def connect(self):
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.connect(f"/run/user/{pwd.getpwnam(USER).pw_uid}/wayland-1")
+        connection.sendall(self.message(self.DISPLAY, 1, self.uint(self.REGISTRY))
+                           + self.message(self.DISPLAY, 0, self.uint(self.SYNC)))
+        name = self.manager_name(connection)
+        connection.sendall(
+            self.message(self.REGISTRY, 0, self.uint(name), self.string(self.INTERFACE), self.uint(1),
+                         self.uint(self.MANAGER))
+            # A null seat is the compositor's default one.
+            + self.message(self.MANAGER, 0, self.uint(0), self.uint(self.POINTER)))
+        self.connection = connection
+
+    def manager_name(self, connection):
+        """Reads the globals until the sync is done and returns the manager's name."""
+        buffer, name = b"", None
+        while True:
+            chunk = connection.recv(4096)
+            if not chunk:
+                raise ConnectionError("the compositor closed the connection")
+            buffer += chunk
+            while len(buffer) >= 8:
+                object_id, header = struct.unpack_from("=II", buffer)
+                size, opcode = header >> 16, header & 0xFFFF
+                if len(buffer) < size:
+                    break
+                body, buffer = buffer[8:size], buffer[size:]
+                if object_id == self.DISPLAY and opcode == 0:
+                    (length,) = struct.unpack_from("=I", body, 8)
+                    raise RuntimeError(f"wayland error: {body[12:12 + length - 1].decode()}")
+                if object_id == self.REGISTRY and opcode == 0:
+                    global_name, length = struct.unpack_from("=II", body)
+                    if body[8:8 + length - 1].decode() == self.INTERFACE:
+                        name = global_name
+                if object_id == self.SYNC:
+                    if name is None:
+                        raise RuntimeError(f"the compositor has no {self.INTERFACE}")
+                    return name
+
+    def pan(self, payload):
+        """Moves the content by x and y pixels, positive down and right,
+        which Wayland sees as a finger scroll the other way."""
+        x, y = struct.unpack("<ff", payload)
+        stamp = self.uint(int(time.monotonic() * 1000) & 0xFFFFFFFF)
+        axes = [(axis, -value) for axis, value in ((self.VERTICAL, y), (self.HORIZONTAL, x)) if value]
+        if not axes:
+            return
+        messages = self.message(self.POINTER, 5, self.uint(self.FINGER))
+        for axis, value in axes:
+            messages += self.message(self.POINTER, 3, stamp, self.uint(axis), struct.pack("=i", round(value * 256)))
+        messages += self.message(self.POINTER, 4)
+        try:
+            if self.connection is None:
+                self.connect()
+            self.connection.sendall(messages)
+        except OSError:
+            # The compositor is not up yet or restarted: the next pan connects again.
+            if self.connection is not None:
+                self.connection.close()
+            self.connection = None
+
+
 class Telemetry:
     """Reports what runs and what gets installed in the guest.
 
@@ -815,6 +908,7 @@ def main():
     link.send(0, HELLO)
     telemetry = Telemetry(link)
     store = Store(link)
+    pointer = Pointer()
 
     while True:
         readable = [link.fd, wake_read, telemetry.fd] + [fd for stream in streams.values() for fd in stream.outputs]
@@ -858,6 +952,8 @@ def main():
                     registries.answer(payload)
                 elif kind in (STORE, STORE_DATA):
                     store.receive(stream_id, kind, payload)
+                elif kind == PAN:
+                    pointer.pan(payload)
                 elif kind == OPEN:
                     request = json.loads(payload)
                     streams[stream_id] = SESSIONS[request["type"]](link, stream_id, request)

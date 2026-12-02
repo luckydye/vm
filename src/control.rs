@@ -257,6 +257,11 @@ fn inject(event: InputEvent, context: &Context<'_>) {
         InputEvent::Button { button, down } => RuntimeInputEvent::PointerButton { button, pressed: down },
         InputEvent::Key { code, down } => RuntimeInputEvent::Key { code, pressed: down },
         InputEvent::Scroll { value, horizontal } => RuntimeInputEvent::Scroll { horizontal, value },
+        // Evdev has no pixel scrolls, so the guest agent hands these to the compositor.
+        InputEvent::Pan { x, y } => {
+            let payload = [x.to_le_bytes(), y.to_le_bytes()].concat();
+            return context.agent.send(&Frame::new(0, kind::PAN, payload));
+        }
     };
     context
         .runtime_tx

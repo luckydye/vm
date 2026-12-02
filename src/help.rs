@@ -423,6 +423,10 @@ buttons are Linux evdev codes (BTN_LEFT 272, BTN_RIGHT 273, BTN_MIDDLE 274):
   {\"button\": {\"button\": 272, \"down\": true}}
   {\"key\": {\"code\": 30, \"down\": true}}
   {\"scroll\": {\"value\": -1, \"horizontal\": false}}
+  {\"pan\": {\"x\": 0, \"y\": -120}}
+
+Scroll turns a mouse wheel by notches. Pan scrolls like a trackpad, moving
+the content by pixels, positive down and right.
 
 A line that is not one of these stops it with an error."
                 .into(),

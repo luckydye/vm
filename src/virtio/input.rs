@@ -83,6 +83,8 @@ pub struct Input {
     subsel: u8,
     /// Events waiting for the guest to post buffers, so bursts are not dropped.
     pending: VecDeque<Event>,
+    /// Wheel travel in 120ths of a step, vertical then horizontal, not yet sent as whole steps.
+    wheel: [i32; 2],
 }
 
 fn set_bit(bitmap: &mut [u8], bit: usize) {
@@ -96,6 +98,7 @@ impl Input {
             select: 0,
             subsel: 0,
             pending: VecDeque::new(),
+            wheel: [0; 2],
         }
     }
 
@@ -105,6 +108,7 @@ impl Input {
             select: 0,
             subsel: 0,
             pending: VecDeque::new(),
+            wheel: [0; 2],
         }
     }
 
@@ -114,6 +118,7 @@ impl Input {
             select: 0,
             subsel: 0,
             pending: VecDeque::new(),
+            wheel: [0; 2],
         }
     }
 
@@ -215,8 +220,10 @@ impl Input {
                     EV_REL => {
                         set_bit(&mut cfg.u, REL_WHEEL as usize);
                         set_bit(&mut cfg.u, REL_HWHEEL as usize);
+                        set_bit(&mut cfg.u, REL_WHEEL_HI_RES as usize);
+                        set_bit(&mut cfg.u, REL_HWHEEL_HI_RES as usize);
 
-                        cfg.size = (REL_WHEEL / 8 + 1) as u8;
+                        cfg.size = (REL_HWHEEL_HI_RES / 8 + 1) as u8;
                     }
                     _ => {}
                 },
@@ -238,8 +245,10 @@ impl Input {
                         set_bit(&mut cfg.u, REL_Y as usize);
                         set_bit(&mut cfg.u, REL_WHEEL as usize);
                         set_bit(&mut cfg.u, REL_HWHEEL as usize);
+                        set_bit(&mut cfg.u, REL_WHEEL_HI_RES as usize);
+                        set_bit(&mut cfg.u, REL_HWHEEL_HI_RES as usize);
 
-                        cfg.size = (REL_WHEEL / 8 + 1) as u8;
+                        cfg.size = (REL_HWHEEL_HI_RES / 8 + 1) as u8;
                     }
                     _ => {}
                 },
@@ -327,7 +336,7 @@ pub enum ExternalInput {
     Key { code: u16, pressed: bool },
     PointerButton { button: u16, pressed: bool },
     AbsPosition { x: u32, y: u32, width: u32, height: u32 },
-    Scroll { horizontal: bool, value: i32 },
+    Scroll { horizontal: bool, value: f32 },
     RelMotion { dx: i32, dy: i32 },
 }
 
@@ -363,8 +372,22 @@ impl ExternalEventHandler for Input {
                 }
             }
             ExternalInput::Scroll { horizontal, value } => {
-                let code = if horizontal { REL_HWHEEL } else { REL_WHEEL };
-                ev(EV_REL, code, value as u32);
+                // High resolution wheels report 120 per step, which libinput
+                // turns into smooth scrolling, and whole steps for the rest.
+                let (code, hi_res, travel) = match horizontal {
+                    false => (REL_WHEEL, REL_WHEEL_HI_RES, &mut self.wheel[0]),
+                    true => (REL_HWHEEL, REL_HWHEEL_HI_RES, &mut self.wheel[1]),
+                };
+                let fine = (value * 120.).round() as i32;
+                *travel += fine;
+                let steps = *travel / 120;
+                *travel -= steps * 120;
+                if fine != 0 {
+                    ev(EV_REL, hi_res, fine as u32);
+                }
+                if steps != 0 {
+                    ev(EV_REL, code, steps as u32);
+                }
                 ev(EV_SYN, SYN_REPORT, 0);
             }
             ExternalInput::RelMotion { dx, dy } => {
