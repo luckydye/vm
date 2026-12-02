@@ -1631,9 +1631,12 @@ impl Workspace {
                     ))
                     .child(
                         div()
+                            .flex()
+                            .justify_between()
                             .text_size(SMALL_TEXT_SIZE)
                             .text_color(rgb(palette.faint))
-                            .child(format!("Saved in {}", machines::home_relative(&Settings::path()))),
+                            .child(format!("Saved in {}", machines::home_relative(&Settings::path())))
+                            .child(format!("vm {}", env!("VM_VERSION"))),
                     ),
             )
             .into_any_element()

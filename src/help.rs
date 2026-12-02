@@ -616,10 +616,9 @@ fn render_examples(out: &mut String, examples: &[(&str, &str)]) {
 
 /// `user_commands` are names with their summaries.
 pub fn overview(commands: &[Command], user_commands: &[(String, String)]) -> String {
-    let mut out = String::from(
-        "\
-vm - quick, disposable Linux VMs on macOS and Linux
-
+    let mut out = format!("vm {} - quick, disposable Linux VMs on macOS and Linux\n", env!("VM_VERSION"));
+    out.push_str(
+        "
 Every VM is a copy-on-write clone of a Debian desktop image and starts in
 about a second. VMs are ephemeral unless created with --persist. State and
 usage telemetry live in ~/.vm (set VM_HOME to move it).
