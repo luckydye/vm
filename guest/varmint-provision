@@ -91,7 +91,6 @@ apt-get install -y --no-install-recommends \
     squashfuse \
     sudo \
     systemd-zram-generator \
-    tmux \
     uidmap \
     vulkan-tools \
     wl-clipboard \
@@ -280,18 +279,6 @@ WantedBy=multi-user.target
 EOF_FEX_TSO
     systemctl enable varmint-fex-tso.service
 fi
-
-# The web UI's shells attach to one shared tmux session, which outlives the
-# browser. tmux then owns scrollback, so the mouse wheel must reach it, and
-# Claude Code needs extended keys for Shift+Enter. The page has its own status.
-cat > /etc/tmux.conf <<'EOF_TMUX'
-set -g mouse on
-set -g status off
-set -g history-limit 50000
-set -g window-size latest
-set -g extended-keys on
-set -as terminal-features 'xterm*:extkeys:RGB'
-EOF_TMUX
 
 # Login shells (bash -l, ssh commands) reset PATH in /etc/profile; ~/bin and
 # the shims keep seeded commands and tools installed with `mise use -g`
