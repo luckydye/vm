@@ -131,7 +131,8 @@ COPY --from=hyprland-builder /opt/hyprland-debs /opt/varmint/hyprland-debs
 COPY --from=guest-tools /usr/local/bin/vm /opt/varmint/rootfs/usr/local/bin/vm
 COPY guest /opt/varmint/source
 
-RUN install -Dm0755 /opt/varmint/source/build-image-container.sh /usr/local/bin/build-varmint-guest && \
+RUN install -Dm0755 /opt/varmint/source/build-base-container.sh /usr/local/bin/build-varmint-base && \
+    install -Dm0755 /opt/varmint/source/build-final-container.sh /usr/local/bin/build-varmint-image && \
     install -Dm0755 /opt/varmint/source/varmint-gpu-check /opt/varmint/rootfs/usr/local/bin/varmint-gpu-check && \
     install -Dm0755 /opt/varmint/source/varmint-hyprctl /opt/varmint/rootfs/usr/local/bin/hyprctl && \
     install -Dm0755 /opt/varmint/source/varmint-appearance /opt/varmint/rootfs/usr/local/libexec/varmint-appearance && \
@@ -156,4 +157,4 @@ RUN install -Dm0755 /opt/varmint/source/build-image-container.sh /usr/local/bin/
     install -Dm0644 /opt/varmint/source/varmint-appearance.conf /opt/varmint/rootfs/etc/skel/.config/hypr/varmint-appearance.conf && \
     rm -rf /opt/varmint/source
 
-ENTRYPOINT ["/usr/local/bin/build-varmint-guest"]
+ENTRYPOINT ["/usr/local/bin/build-varmint-base"]

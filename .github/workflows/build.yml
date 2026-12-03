@@ -24,11 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache guest runtime
+      - name: Compute guest base key
+        id: guest-base
+        run: echo "key=$(./guest/provision-key.sh "${{ matrix.arch }}")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache provisioned guest base
         uses: actions/cache@v4
         with:
-          path: build/guest
-          key: guest-${{ matrix.arch }}-${{ hashFiles('guest/**', 'patches/hyprland/**') }}
+          path: build/cache/guest/base
+          key: guest-base-${{ matrix.arch }}-${{ steps.guest-base.outputs.key }}
 
       - name: Build guest runtime
         run: make guest-image

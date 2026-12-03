@@ -46,10 +46,10 @@ apt-get install -y --no-install-recommends \
     ca-certificates \
     catatonit \
     chromium \
-    cloud-guest-utils \
     curl \
     dbus-user-session \
     e2fsprogs \
+    fdisk \
     fonts-dejavu-core \
     fonts-liberation \
     foot \
@@ -115,10 +115,11 @@ UseDomains=yes
 EOF_NETWORK
 
 # apt-listchanges, reportbug and unattended-upgrades also use Python and are
-# of no use in a disposable VM. man and git-man have no pages left after the
-# documentation is stripped. iproute2 stays for `ip` and `ss`, which the host
-# asks the guest for.
-apt-get purge -y netplan.io podman-compose reportbug unattended-upgrades apt-listchanges man-db groff-base git-man python3 python3.13
+# of no use in a disposable VM. man has no pages left after the documentation
+# is stripped, and cloud-guest-utils' growpart is replaced by sfdisk. git-man
+# stays because Debian's git depends on it. iproute2 stays for `ip` and `ss`,
+# which the host asks the guest for.
+apt-get purge -y netplan.io podman-compose reportbug unattended-upgrades apt-listchanges cloud-guest-utils man-db groff-base python3 python3.13
 apt-get autoremove --purge -y
 rm -rf /etc/netplan
 
