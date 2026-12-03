@@ -20,6 +20,13 @@ my-driver | vm input $vm       # mouse and keyboard as JSON lines
 
 `vm screen` takes the terminal's aspect ratio and follows it when the window is resized. Press `Ctrl+]` to detach.
 
+Inside a VM the guest has its own `vm`, which needs no VM name because there is only one:
+
+```sh
+vm screen                     # stream this VM's screen into the terminal
+vm screenshot                 # save one frame as screen.png
+```
+
 ## Graphics
 
 Graphics are hardware accelerated through the host GPU:

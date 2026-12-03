@@ -5,6 +5,6 @@ BindsTo=dev-virtio\x2dports-agent.device
 After=dev-virtio\x2dports-agent.device
 
 [Service]
-ExecStart=/usr/local/libexec/varmint-agent
+ExecStart=/usr/local/bin/vm agent
 Restart=always
 RestartSec=100ms

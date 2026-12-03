@@ -14,7 +14,7 @@ use std::time::Duration;
 const OUTPUT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Loopback ports of the guest's own services: the DNS resolver, and the
-/// agent's registry mirror and store (`REGISTRY_PORT`, `STORE_PORT` in `guest/varmint-agent`).
+/// agent's registry mirror and store (`REGISTRY_PORT`, `STORE_PORT` in `guest/tools/src/agent`).
 const INTERNAL_PORTS: [u16; 3] = [53, 5100, 5101];
 
 /// Asks the guest of VM `name` for its addresses and listening TCP ports.

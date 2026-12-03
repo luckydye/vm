@@ -58,6 +58,7 @@ apt-get install -y --no-install-recommends \
     git \
     greetd \
     grim \
+    iproute2 \
     librsvg2-common \
     libasound2-plugins \
     libasound2t64 \
@@ -80,12 +81,10 @@ apt-get install -y --no-install-recommends \
     passt \
     pkg-config \
     podman \
-    podman-compose \
     podman-docker \
     procps \
     pulseaudio \
     pulseaudio-utils \
-    python3 \
     rtkit \
     fuse3 \
     squashfuse \
@@ -97,6 +96,39 @@ apt-get install -y --no-install-recommends \
     wlrctl \
     wtype \
     xwayland
+
+# The cloud image configures DHCP with netplan, which is written in Python.
+# The same networkd configuration replaces it, so the guest needs no Python.
+install -d -m 0755 /etc/systemd/network
+cat > /etc/systemd/network/20-varmint.network <<'EOF_NETWORK'
+[Match]
+Name=en* eth*
+
+[Network]
+DHCP=yes
+
+[DHCPv4]
+UseDomains=yes
+
+[DHCPv6]
+UseDomains=yes
+EOF_NETWORK
+
+# apt-listchanges, reportbug and unattended-upgrades also use Python and are
+# of no use in a disposable VM. man and git-man have no pages left after the
+# documentation is stripped. iproute2 stays for `ip` and `ss`, which the host
+# asks the guest for.
+apt-get purge -y netplan.io podman-compose reportbug unattended-upgrades apt-listchanges man-db groff-base git-man python3 python3.13
+apt-get autoremove --purge -y
+rm -rf /etc/netplan
+
+# Packages that depended on the interpreter can leave directories and byte
+# cache behind; the GUI does not need a locale archive either.
+rm -rf /usr/lib/python3 /usr/lib/python3.* /usr/local/lib/python3.*
+rm -rf /usr/share/python3 /usr/share/python3.* /etc/python3 /etc/python3.*
+rm -f /usr/bin/pydoc3 /usr/bin/pydoc3.* /usr/bin/2to3 /usr/bin/2to3-3.*
+rm -f /usr/lib/*/libpython3* /usr/local/lib/libpython3*
+rm -f /usr/lib/locale/locale-archive
 
 # `docker` is podman, so pulls from private registries go through the
 # agent's mirror. Docker itself cannot be installed.

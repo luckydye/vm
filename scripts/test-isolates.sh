@@ -48,6 +48,7 @@ online=$("$VM" run --wait-network)
 "$VM" stop "$online"
 "$VM" run "$vm" -- mise --version | grep -qE "^[0-9]{4}\." || fail "mise installed"
 "$VM" run "$vm" -- git --version | grep -q "^git version" || fail "git installed"
+"$VM" run "$vm" -- vm help | grep -q "vm screen" || fail "guest vm command"
 "$VM" run "$vm" -- chromium --version | grep -q "^Chromium" || fail "chromium installed"
 "$VM" run "$vm" -- bash -lc 'echo "$PATH"' | grep -q "/.local/share/mise/shims" || fail "mise tools in login shells"
 "$VM" run "$vm" -- bash -ic 'type -t _mise_hook' 2>/dev/null | grep -q function || fail "mise activated in interactive shells"

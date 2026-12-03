@@ -27,12 +27,13 @@ virt-customize --network -a "$work_image" \
     --copy-in "$SCRIPT_DIR/rootfs:/tmp" \
     --run-command 'cp -a /tmp/fex-install/. / && cp -a /tmp/rootfs/. / && rm -rf /tmp/fex-install /tmp/rootfs' \
     --run-command '/usr/local/libexec/varmint-provision' \
-    --run-command 'missing=""; for command in Hyprland start-hyprland hyprctl wlrctl wtype Xwayland cc chromium curl e2fsck docker flock foot fsck git greetd growpart mise newgidmap newuidmap nft pasta podman podman-compose resize2fs pkg-config pkill sgdisk sha256sum sshd stdbuf sudo glxinfo pactl pulseaudio python3 udevadm squashfuse fusermount3 update-initramfs vulkaninfo wl-copy wl-paste; do command -v "$command" >/dev/null 2>&1 || missing="$missing $command"; done; [ -z "$missing" ] || { echo "missing required guest commands:$missing" >&2; exit 1; }' \
+    --run-command 'PATH="/usr/local/bin:$PATH"; missing=""; for command in Hyprland start-hyprland hyprctl wlrctl wtype Xwayland cc chromium curl e2fsck docker flock foot fsck git greetd growpart mise newgidmap newuidmap nft pasta podman resize2fs pkg-config pkill sgdisk sha256sum sshd stdbuf sudo glxinfo pactl pulseaudio udevadm squashfuse fusermount3 update-initramfs vulkaninfo wl-copy wl-paste vm; do command -v "$command" >/dev/null 2>&1 || missing="$missing $command"; done; [ -z "$missing" ] || { echo "missing required guest commands:$missing" >&2; exit 1; }' \
+    --run-command 'if command -v python3 >/dev/null 2>&1 || ls /usr/bin/python3* /usr/local/bin/python3* >/dev/null 2>&1; then echo "python3 is still installed in the guest" >&2; exit 1; fi; leftovers="$(ls -d /usr/lib/python3* /usr/share/python3* /etc/python3* /usr/bin/pydoc3* /usr/bin/2to3* /usr/lib/*/libpython3* /usr/lib/locale/locale-archive 2>/dev/null || true)"; [ -z "$leftovers" ] || { echo "python3 leftovers: $leftovers" >&2; exit 1; }; if command -v man >/dev/null 2>&1; then echo "man-db is still installed in the guest" >&2; exit 1; fi; test -x /usr/local/bin/vm && test -f /etc/systemd/network/20-varmint.network' \
     --run-command 'for initrd in /boot/initrd.img-*; do listing="$(lsinitramfs "$initrd")"; printf "%s\n" "$listing" | grep -Eq "(^|/)sbin/fsck$" && printf "%s\n" "$listing" | grep -Eq "(^|/)sbin/e2fsck$" && printf "%s\n" "$listing" | grep -Eq "(^|/)sbin/fsck.ext4$" || { echo "initramfs is missing ext4 fsck tools: $initrd" >&2; exit 1; }; done' \
     --run-command '[ "$(dpkg --print-architecture)" != arm64 ] || { command -v FEXBash >/dev/null && test -f /usr/share/fex-emu/GuestThunks/libvulkan-guest.so && test -f /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks/libvulkan-host.so && test -f /usr/lib/aarch64-linux-gnu/fex-emu/HostThunks_32/libvulkan-host.so; }' \
     --run-command '[ "$(dpkg --print-architecture)" != arm64 ] || { test -x /usr/local/bin/FEX && test "$(readlink /usr/local/bin/FEXBash)" = FEX && test "$(readlink /usr/local/bin/FEXRootFSFetcher)" = FEX && test ! -e /home/varmint/.local/share/fex-emu/RootFS; }' \
     --run-command '[ "$(dpkg --print-architecture)" != amd64 ] || for initrd in /boot/initrd.img-*; do lsinitramfs "$initrd" | grep -q "/virtio_mmio.ko" || { echo "initramfs is missing virtio_mmio: $initrd" >&2; exit 1; }; done' \
-    --run-command 'test -f /home/varmint/.config/hypr/hyprland.conf && test -f /home/varmint/.config/hypr/varmint-appearance.conf && test -x /usr/local/libexec/varmint-appearance && test -x /usr/local/libexec/varmint-cursor' \
+    --run-command 'test -f /home/varmint/.config/hypr/hyprland.conf && test -f /home/varmint/.config/hypr/varmint-appearance.conf && test -x /usr/local/libexec/varmint-appearance && grep -q "^exec-once = /usr/local/bin/vm clipboard$" /home/varmint/.config/hypr/hyprland.conf && grep -q "^ExecStart=/usr/local/bin/vm agent$" /etc/systemd/system/varmint-agent.service' \
     --run-command 'test -f /usr/local/share/varmint/AGENTS.md && test -x /usr/local/libexec/varmint-instructions && grep -q "^# Environment$" /home/varmint/.claude/CLAUDE.md && cmp -s /home/varmint/.claude/CLAUDE.md /home/varmint/.codex/AGENTS.md && cmp -s /home/varmint/.claude/CLAUDE.md /home/varmint/.config/opencode/AGENTS.md' \
     --run-command 'test -x /usr/lib/systemd/system-generators/zram-generator && test -f /etc/systemd/zram-generator.conf' \
     --run-command 'grep -q "^varmint:" /etc/subuid && grep -q "^varmint:" /etc/subgid' \
@@ -78,6 +79,15 @@ printf '%s\n' "$boot_files" | grep -Fx "$initrd_name" >/dev/null \
 
 virt-copy-out -a "$work_image" "/boot/$kernel_name" "$stage"
 virt-copy-out -a "$work_image" "/boot/$initrd_name" "$stage"
+
+# The host boots the guest with the copies in dist/, so /boot only wastes space.
+guestfish --rw -a "$work_image" <<EOF_GUESTFISH
+run
+rm /boot/$kernel_name
+rm /boot/$initrd_name
+EOF_GUESTFISH
+remaining="$(virt-ls -a "$work_image" /boot | grep -E '^(vmlinuz|initrd\.img)-' || true)"
+[ -z "$remaining" ] || { echo "error: kernel or initrd still in /boot: $remaining" >&2; exit 1; }
 
 PUBLISH_DIR="$(mktemp -d "$OUTPUT_DIR/.partial.XXXXXX")"
 install -m 0644 "$stage/$kernel_name" "$PUBLISH_DIR/Image"
