@@ -4,6 +4,7 @@ set -euo pipefail
 SOURCE_IMAGE="${1:-}"
 OUTPUT_DIR=/output
 SCRIPT_DIR=/opt/varmint
+ZSTD_LEVEL="${ZSTD_LEVEL:-15}"
 PUBLISH_DIR=""
 
 [ -n "$SOURCE_IMAGE" ] || { echo "error: source image path is required" >&2; exit 1; }
@@ -15,11 +16,33 @@ work_image="$work_dir/varmint-debian.raw"
 stage="$work_dir/stage"
 mkdir -p "$OUTPUT_DIR" "$stage"
 
-qemu-img convert -p -O raw "$SOURCE_IMAGE" "$work_dir/source.raw"
-# The cloud image's 3 GB root cannot hold the desktop.
+# When only the guest tools changed, everything below /usr/local/bin is the
+# same as the image already published. Unpack it, replace the one binary and
+# pack it again instead of repeating the provisioning.
+if [ "${FAST:-0}" = 1 ] && [ -s "$OUTPUT_DIR/varmint-debian.raw.zst" ]; then
+    echo "== reuse the provisioned image =="
+    zstd -d -T0 -f "$OUTPUT_DIR/varmint-debian.raw.zst" -o "$work_image"
+    virt-copy-in -a "$work_image" "$SCRIPT_DIR/rootfs/usr/local/bin/vm" /usr/local/bin
+    virt-sparsify --in-place "$work_image"
+    PUBLISH_DIR="$(mktemp -d "$OUTPUT_DIR/.partial.XXXXXX")"
+    zstd -T0 -"$ZSTD_LEVEL" -f "$work_image" -o "$PUBLISH_DIR/varmint-debian.raw.zst"
+    cp "$OUTPUT_DIR/Image" "$OUTPUT_DIR/initrd" "$PUBLISH_DIR/"
+    printf 'url=%s\nsha512=%s\n' "${SOURCE_URL:-unknown}" "${SOURCE_SHA512:-unknown}" > "$PUBLISH_DIR/SOURCE"
+    sha256sum "$PUBLISH_DIR/Image" "$PUBLISH_DIR/initrd" "$PUBLISH_DIR/varmint-debian.raw.zst" \
+        | sed "s#$PUBLISH_DIR/##" > "$PUBLISH_DIR/SHA256SUMS"
+    for artifact in Image initrd varmint-debian.raw.zst SHA256SUMS SOURCE; do
+        mv -f "$PUBLISH_DIR/$artifact" "$OUTPUT_DIR/$artifact"
+    done
+    if [ -n "${HOST_UID:-}" ] && [ -n "${HOST_GID:-}" ]; then
+        chown "$HOST_UID:$HOST_GID" "$OUTPUT_DIR/varmint-debian.raw.zst" "$OUTPUT_DIR/SHA256SUMS" 2>/dev/null || true
+    fi
+    exit 0
+fi
+
+# The cloud image's 3 GB root cannot hold the desktop. virt-resize reads the
+# qcow2 directly, so the intermediate raw copy is unnecessary.
 truncate -s 8G "$work_image"
-virt-resize --expand /dev/sda1 "$work_dir/source.raw" "$work_image"
-rm -f "$work_dir/source.raw"
+virt-resize --expand /dev/sda1 "$SOURCE_IMAGE" "$work_image"
 
 virt-customize --network -a "$work_image" \
     --copy-in "$SCRIPT_DIR/fex-install:/tmp" \
@@ -95,7 +118,7 @@ install -m 0644 "$stage/$initrd_name" "$PUBLISH_DIR/initrd"
 
 # Deleted files leave their data in free blocks, which zstd would compress too.
 virt-sparsify --in-place "$work_image"
-zstd -T0 -19 -f "$work_image" -o "$PUBLISH_DIR/varmint-debian.raw.zst"
+zstd -T0 -"$ZSTD_LEVEL" -f "$work_image" -o "$PUBLISH_DIR/varmint-debian.raw.zst"
 sha256sum \
     "$PUBLISH_DIR/Image" \
     "$PUBLISH_DIR/initrd" \

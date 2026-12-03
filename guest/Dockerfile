@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.7
 ARG FEX_COMMIT=0df84d3844bcdb87bb7d3f5b8fb0959cd009c038
 
 FROM rust:1.98-slim-trixie AS guest-tools
@@ -10,7 +11,10 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential pkg-config && \
     rm -rf /var/lib/apt/lists/*
 COPY guest/tools /src
-RUN cargo build --release --locked
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked && \
+    install -Dm0755 /src/target/release/vm /usr/local/bin/vm
 
 FROM debian:trixie-slim AS fex-builder
 
@@ -124,7 +128,7 @@ RUN apt-get update && \
 
 COPY --from=fex-builder /opt/fex-install /opt/varmint/fex-install
 COPY --from=hyprland-builder /opt/hyprland-debs /opt/varmint/hyprland-debs
-COPY --from=guest-tools /src/target/release/vm /opt/varmint/rootfs/usr/local/bin/vm
+COPY --from=guest-tools /usr/local/bin/vm /opt/varmint/rootfs/usr/local/bin/vm
 COPY guest /opt/varmint/source
 
 RUN install -Dm0755 /opt/varmint/source/build-image-container.sh /usr/local/bin/build-varmint-guest && \
