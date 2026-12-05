@@ -37,7 +37,7 @@ const RESIZE_DELAY: Duration = Duration::from_millis(300);
 const CURSOR_RETRY: Duration = Duration::from_millis(500);
 
 /// The guest program that prints the pointer shape Hyprland shows.
-const CURSOR: &str = "/usr/local/libexec/varmint-cursor";
+const CURSOR: &str = "/usr/local/bin/vm";
 
 /// What the input thread does, in the order it is asked.
 enum Command {
@@ -303,7 +303,7 @@ async fn stream_cursor(name: String, this: WeakEntity<Display>, cx: &mut AsyncAp
         let opened = cx
             .background_spawn(async move {
                 let target = Target::resolve(&machine)?;
-                node::request(&target, &Request::Open { session: Session::Exec { argv: vec![CURSOR.to_owned()] } })
+                node::request(&target, &Request::Open { session: Session::Exec { argv: vec![CURSOR.to_owned(), "cursor".to_owned()] } })
             })
             .await;
         if let Ok(control) = opened {

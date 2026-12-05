@@ -1,4 +1,4 @@
-//! The host clipboard, and the guest clipboard that varmint-clipboard-agent
+//! The host clipboard, and the guest clipboard that `vm clipboard`
 //! serves on the `clipboard` console port. Text copied in the guest goes to the
 //! window and to `vm run` and `vm screen` clients, which put it on their host
 //! clipboard. The host clipboard goes into the guest only when Ctrl+V pastes it.
@@ -188,7 +188,7 @@ impl Pasteboard {
     }
 }
 
-/// How long a paste waits for varmint-clipboard-agent, which runs on the guest desktop.
+/// How long a paste waits for the guest clipboard helper, which runs on the desktop.
 const PASTE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Frames on the clipboard port are `[u32 len][u8 type][u32 paste][payload]`,
@@ -205,7 +205,7 @@ mod port {
     pub const PASTED: u8 = 2;
 }
 
-/// The guest clipboard, served by varmint-clipboard-agent on the `clipboard` console port.
+/// The guest clipboard, served by `vm clipboard` on the `clipboard` console port.
 pub struct Guest {
     to_guest: Sender<RuntimeEvent>,
     /// Bytes from the port that do not form a whole frame yet.

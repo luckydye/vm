@@ -11,13 +11,22 @@ if [ -z "$parent" ] || [ -z "$partition" ]; then
 fi
 
 disk="/dev/$parent"
-sgdisk -e "$disk" >/dev/null 2>&1 || true
 
-status=0
-growpart "$disk" "$partition" >/dev/null 2>&1 || status=$?
-if [ "$status" -gt 1 ]; then
-    echo "varmint-grow-root: growpart failed for $disk partition $partition" >&2
-    exit "$status"
+# sfdisk can only extend the last partition, which the cloud image puts after
+# its small EFI partition. Refuse rather than write a table that overlaps.
+highest_end="$(lsblk -b -nro TYPE,START,SIZE "$disk" \
+    | awk '$1 == "part" { end = $2 + $3; if (end > max) max = end } END { print max }')"
+root_end="$(lsblk -b -nro START,SIZE "$root_device" | awk '{ print $1 + $2 }')"
+if [ "$root_end" != "$highest_end" ]; then
+    echo "varmint-grow-root: $root_device is not the last partition on $disk" >&2
+    exit 1
 fi
+
+# Move the backup GPT header to the new end of the disk, then extend the
+# partition. `--no-reread` leaves the kernel table update to partx, which
+# unlike a full reread works while the root filesystem is mounted.
+sgdisk -e "$disk" >/dev/null 2>&1 || true
+printf ', +\n' | sfdisk --no-reread --force -N "$partition" "$disk" >/dev/null
+partx -u "$disk"
 
 resize2fs "$root_device"

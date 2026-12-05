@@ -1,4 +1,20 @@
+# syntax=docker/dockerfile:1.7
 ARG FEX_COMMIT=0df84d3844bcdb87bb7d3f5b8fb0959cd009c038
+
+FROM rust:1.98-slim-trixie AS guest-tools
+
+ENV DEBIAN_FRONTEND=noninteractive
+WORKDIR /src
+
+# Serde and rustls are the only nontrivial dependencies; ring needs a C compiler.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends build-essential pkg-config && \
+    rm -rf /var/lib/apt/lists/*
+COPY guest/tools /src
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked && \
+    install -Dm0755 /src/target/release/vm /usr/local/bin/vm
 
 FROM debian:trixie-slim AS fex-builder
 
@@ -112,15 +128,14 @@ RUN apt-get update && \
 
 COPY --from=fex-builder /opt/fex-install /opt/varmint/fex-install
 COPY --from=hyprland-builder /opt/hyprland-debs /opt/varmint/hyprland-debs
+COPY --from=guest-tools /usr/local/bin/vm /opt/varmint/rootfs/usr/local/bin/vm
 COPY guest /opt/varmint/source
 
-RUN install -Dm0755 /opt/varmint/source/build-image-container.sh /usr/local/bin/build-varmint-guest && \
+RUN install -Dm0755 /opt/varmint/source/build-base-container.sh /usr/local/bin/build-varmint-base && \
+    install -Dm0755 /opt/varmint/source/build-final-container.sh /usr/local/bin/build-varmint-image && \
     install -Dm0755 /opt/varmint/source/varmint-gpu-check /opt/varmint/rootfs/usr/local/bin/varmint-gpu-check && \
     install -Dm0755 /opt/varmint/source/varmint-hyprctl /opt/varmint/rootfs/usr/local/bin/hyprctl && \
-    install -Dm0755 /opt/varmint/source/varmint-agent /opt/varmint/rootfs/usr/local/libexec/varmint-agent && \
-    install -Dm0755 /opt/varmint/source/varmint-clipboard-agent /opt/varmint/rootfs/usr/local/libexec/varmint-clipboard-agent && \
     install -Dm0755 /opt/varmint/source/varmint-appearance /opt/varmint/rootfs/usr/local/libexec/varmint-appearance && \
-    install -Dm0755 /opt/varmint/source/varmint-cursor /opt/varmint/rootfs/usr/local/libexec/varmint-cursor && \
     install -Dm0755 /opt/varmint/source/varmint-display-fit /opt/varmint/rootfs/usr/local/libexec/varmint-display-fit && \
     install -Dm0755 /opt/varmint/source/varmint-grow-root /opt/varmint/rootfs/usr/local/libexec/varmint-grow-root && \
     install -Dm0755 /opt/varmint/source/varmint-provision /opt/varmint/rootfs/usr/local/libexec/varmint-provision && \
@@ -142,4 +157,4 @@ RUN install -Dm0755 /opt/varmint/source/build-image-container.sh /usr/local/bin/
     install -Dm0644 /opt/varmint/source/varmint-appearance.conf /opt/varmint/rootfs/etc/skel/.config/hypr/varmint-appearance.conf && \
     rm -rf /opt/varmint/source
 
-ENTRYPOINT ["/usr/local/bin/build-varmint-guest"]
+ENTRYPOINT ["/usr/local/bin/build-varmint-base"]
