@@ -82,11 +82,14 @@ virt-copy-out -a "$base" "/boot/$kernel_name" "$stage"
 virt-copy-out -a "$base" "/boot/$initrd_name" "$stage"
 
 # The host boots the guest with the copies it publishes, so /boot only
-# wastes space in the disk image.
+# wastes space in the disk image. guestfish's file commands need the root
+# filesystem mounted first.
 guestfish --rw -a "$base" <<EOF_GUESTFISH
 run
+mount $root_device /
 rm /boot/$kernel_name
 rm /boot/$initrd_name
+umount-all
 EOF_GUESTFISH
 remaining="$(virt-ls -a "$base" /boot | grep -E '^(vmlinuz|initrd\.img)-' || true)"
 [ -z "$remaining" ] || { echo "error: kernel or initrd still in /boot: $remaining" >&2; exit 1; }
