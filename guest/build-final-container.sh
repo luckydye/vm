@@ -21,7 +21,10 @@ mkdir -p "$OUTPUT_DIR"
 
 # The base stays read-only; only the new guest binary is in the overlay.
 qemu-img create -f qcow2 -F qcow2 -b "$BASE_DIR/base.qcow2" "$overlay"
-virt-copy-in -a "$overlay" "$SCRIPT_DIR/rootfs/usr/local/bin/vm" /usr/local/bin
+binary="$work_dir/vm"
+cp "$SCRIPT_DIR/rootfs/usr/local/bin/vm" "$binary"
+strip "$binary"
+virt-copy-in -a "$overlay" "$binary" /usr/local/bin
 qemu-img convert -O raw "$overlay" "$raw"
 
 PUBLISH_DIR="$(mktemp -d "$OUTPUT_DIR/.partial.XXXXXX")"
