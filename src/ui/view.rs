@@ -1486,14 +1486,14 @@ impl Workspace {
                 name_input.read(cx).focus_handle(cx).clone().focus(window, cx);
             }
             dialog
-                .width(px(520.))
+                .width(px(440.))
                 .confirm()
                 .ok_text("Save host")
                 .cancel_text("Cancel")
                 .centered()
                 .content(move |content, _, _| {
                     content
-                        .gap_3()
+                        .gap_4()
                         .child(div().text_size(TITLE_SIZE).font_weight(gpui::FontWeight::MEDIUM).child(title))
                         .child(host_field("Name", &name_input, false, palette))
                         .child(host_field("Address", &address_input, false, palette))
@@ -1502,9 +1502,10 @@ impl Workspace {
                         .when_some(remove_original.clone(), |content, name| {
                             let workspace = remove_workspace.clone();
                             content.child(
-                                div().pt_1().border_t_1().border_color(rgb(palette.divider)).child(
-                                    port_action("remove-host", "Remove host", IconName::Delete, palette)
+                                div().pt_3().border_t_1().border_color(rgb(palette.border)).child(
+                                    quiet_button("remove-host", "Remove host", IconName::Delete, palette)
                                         .text_color(rgb(palette.danger))
+                                        .hover(|button| button.bg(rgb(palette.hover)).text_color(rgb(palette.danger)))
                                         .on_click(move |_, window, cx| {
                                             let result = workspace
                                                 .update(cx, |this, cx| {
@@ -2441,22 +2442,15 @@ fn port_action(
         .child(label)
 }
 
-/// A labelled field of the host editor.
+/// A labelled field of the host editor: the name over the input's surface.
 fn host_field(label: &'static str, input: &Entity<InputState>, masked: bool, palette: Palette) -> impl IntoElement {
-    let field = Input::new(input).appearance(false);
+    let field = Input::new(input).bg(rgb(palette.card)).border_color(rgb(palette.border)).rounded(CARD_RADIUS);
     div()
         .flex()
-        .items_center()
-        .gap_3()
-        .child(
-            div()
-                .w(px(120.))
-                .flex_none()
-                .text_size(SMALL_TEXT_SIZE)
-                .text_color(rgb(palette.muted))
-                .child(label),
-        )
-        .child(div().flex_1().min_w_0().child(match masked {
+        .flex_col()
+        .gap_1p5()
+        .child(div().text_size(SMALL_TEXT_SIZE).text_color(rgb(palette.muted)).child(label))
+        .child(div().w_full().min_w_0().child(match masked {
             true => field.mask_toggle(),
             false => field,
         }))
