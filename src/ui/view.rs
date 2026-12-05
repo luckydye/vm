@@ -1036,11 +1036,11 @@ impl Workspace {
             .and_then(|usage| usage.node.clone())
             .or_else(|| node.map(str::to_owned))
             .unwrap_or_else(|| "This computer".to_owned());
-        let specs = match host {
-            Some(host) => format!("{} CPUs · {} of {} memory", host.cpus, gib(host.used_bytes), gib(host.memory_bytes)),
-            None => usage.and_then(|usage| usage.error.clone()).unwrap_or_default(),
+        let cpus = host.map(|host| format!("{} CPUs", host.cpus));
+        let error = match host {
+            Some(_) => None,
+            None => usage.and_then(|usage| usage.error.clone()).filter(|error| !error.is_empty()),
         };
-        let usage_meter = host.map(|host| meter(host.used_bytes as f64 / host.memory_bytes as f64, palette));
         let actions = usage.and_then(|usage| usage.node.clone()).map(|node| self.render_host_actions(node, cx));
         let (running, stopped): (Vec<_>, Vec<_>) =
             machines.iter().copied().partition(|(machine, _)| machine.vm.running);
@@ -1077,21 +1077,39 @@ impl Workspace {
                             .text_color(rgb(palette.muted))
                             .child(name),
                     )
-                    .when(!specs.is_empty(), |header| {
+                    .when_some(cpus, |header, cpus| {
+                        header.child(div().text_size(SMALL_TEXT_SIZE).text_color(rgb(palette.muted)).child(cpus))
+                    })
+                    .when_some(host, |header, host| {
+                        header
+                            .child(host_usage(
+                                format!("{}/{} GiB memory", gib_whole(host.used_bytes), gib_whole(host.memory_bytes)),
+                                host.used_bytes as f64 / host.memory_bytes as f64,
+                                palette,
+                            ))
+                            .when(host.storage_bytes > 0, |header| {
+                                header.child(host_usage(
+                                    format!(
+                                        "{}/{} GiB free",
+                                        gib_whole(host.storage_free_bytes),
+                                        gib_whole(host.storage_bytes)
+                                    ),
+                                    (host.storage_bytes - host.storage_free_bytes) as f64 / host.storage_bytes as f64,
+                                    palette,
+                                ))
+                            })
+                    })
+                    .when_some(error, |header, error| {
                         header.child(
                             div()
                                 .min_w_0()
                                 .max_w(px(420.))
                                 .truncate()
                                 .text_size(SMALL_TEXT_SIZE)
-                                .text_color(rgb(match host {
-                                    Some(_) => palette.muted,
-                                    None => palette.danger,
-                                }))
-                                .child(specs),
+                                .text_color(rgb(palette.danger))
+                                .child(error),
                         )
                     })
-                    .children(usage_meter)
                     .children(actions),
             )
             .child(
@@ -2532,16 +2550,29 @@ fn state_label(machine: &Machine) -> &'static str {
     }
 }
 
+/// How much of a host's memory or storage is used, and its reading.
+fn host_usage(reading: String, fraction: f64, palette: Palette) -> impl IntoElement {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_size(SMALL_TEXT_SIZE)
+        .text_color(rgb(palette.muted))
+        .child(div().truncate().child(reading))
+        .child(meter(fraction, palette))
+}
+
 /// How full something is, from 0 to 1.
 fn meter(fraction: f64, palette: Palette) -> impl IntoElement {
     div()
-        .w(px(96.))
+        .w(px(48.))
         .h(px(6.))
         .rounded_full()
         .bg(rgb(palette.selected))
-        .child(div().h_full().rounded_full().bg(rgb(palette.muted)).w(px(96. * fraction.clamp(0., 1.) as f32)))
+        .child(div().h_full().rounded_full().bg(rgb(palette.muted)).w(px(48. * fraction.clamp(0., 1.) as f32)))
 }
 
-fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+fn gib_whole(bytes: u64) -> u64 {
+    (bytes as f64 / (1u64 << 30) as f64).round() as u64
 }

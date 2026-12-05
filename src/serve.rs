@@ -196,6 +196,12 @@ pub(crate) struct Host {
     /// Host CPUs, so a client can avoid placing a VM with more vCPUs than cores.
     #[serde(default)]
     pub(crate) cpus: usize,
+    /// Free and total bytes of the file system that holds the VMs.
+    /// @deprecated default: nodes from before storage was reported leave these 0.
+    #[serde(default)]
+    pub(crate) storage_free_bytes: u64,
+    #[serde(default)]
+    pub(crate) storage_bytes: u64,
 }
 
 pub fn token_path() -> PathBuf {
@@ -617,6 +623,25 @@ pub(crate) fn usage(instance: &instance::Instance) -> Result<Option<protocol::Re
     }
 }
 
+/// The free and total bytes of the file system that holds the VMs, where their
+/// disks and images take space.
+fn storage() -> (u64, u64) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let home = instance::home();
+    let path = CString::new(home.as_os_str().as_bytes()).expect("the VM home has no NUL byte");
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    if unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        panic!(
+            "failed to read the free storage of {}: {}",
+            home.display(),
+            io::Error::last_os_error()
+        );
+    }
+    let stat = unsafe { stat.assume_init() };
+    let block = stat.f_frsize as u64;
+    (stat.f_bavail as u64 * block, stat.f_blocks as u64 * block)
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn host() -> Host {
     use std::{mem, ptr, slice};
@@ -675,6 +700,7 @@ pub(crate) fn host() -> Host {
     };
     assert_eq!(result, libc::KERN_SUCCESS, "vm_deallocate failed: {result}");
     let tick_ms = 1000 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
+    let (storage_free_bytes, storage_bytes) = storage();
 
     Host {
         memory_bytes,
@@ -682,6 +708,8 @@ pub(crate) fn host() -> Host {
         cpu_busy_ms: busy_ticks * tick_ms,
         cpu_total_ms: total_ticks * tick_ms,
         cpus: cpus as usize,
+        storage_free_bytes,
+        storage_bytes,
     }
 }
 
@@ -713,6 +741,7 @@ pub(crate) fn host() -> Host {
     let total_ticks: u64 = ticks.iter().sum();
     let busy_ticks = total_ticks - ticks[3] - ticks[4];
     let tick_ms = 1000 / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as u64;
+    let (storage_free_bytes, storage_bytes) = storage();
 
     Host {
         memory_bytes,
@@ -720,6 +749,8 @@ pub(crate) fn host() -> Host {
         cpu_busy_ms: busy_ticks * tick_ms,
         cpu_total_ms: total_ticks * tick_ms,
         cpus: std::thread::available_parallelism().map_or(1, |count| count.get()),
+        storage_free_bytes,
+        storage_bytes,
     }
 }
 

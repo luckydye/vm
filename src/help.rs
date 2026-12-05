@@ -377,7 +377,8 @@ mouse reporting, such as Ghostty, Kitty or WezTerm."
             description: "\
 Opens a window listing the VMs of this machine and of every node in
 ~/.vm/nodes. It starts, stops, creates and deletes them like the CLI does,
-and shows the screen of the selected VM with mouse and keyboard. The sidebar
+and shows the screen of the selected VM with mouse and keyboard. Each host
+leads its machines with its CPUs, memory use and free storage. The sidebar
 shows the selected VM's kind, CPU, memory, disk and display, plus a running
 VM's addresses and listening ports; click a port to open it in the browser
 or forward it to this computer's localhost, also for a VM on a node. Ctrl+B
@@ -550,7 +551,8 @@ created on first use:
                                                -> {\"name\": \"swift-otter\", \"created\": true}
   {\"token\": \"...\", \"op\": \"ls\"}           -> {\"vms\": [{\"name\", \"running\", \"hardware\", \"memory_bytes\", \"cpu_ms\", \"suspended\",
                                                    \"mounts\": [{\"host\", \"guest\", \"readonly\"}]}],
-                                                   \"host\": {\"memory_bytes\", \"used_bytes\", \"cpu_busy_ms\", \"cpu_total_ms\", \"cpus\"}}
+                                                   \"host\": {\"memory_bytes\", \"used_bytes\", \"cpu_busy_ms\", \"cpu_total_ms\", \"cpus\",
+                                                            \"storage_free_bytes\", \"storage_bytes\"}}
   {\"token\": \"...\", \"op\": \"stop\", \"name\": \"swift-otter\"} -> {}
   {\"token\": \"...\", \"op\": \"rm\", \"name\": \"swift-otter\"}   -> {}
   {\"token\": \"...\", \"op\": \"save\", \"name\": \"swift-otter\", \"image\": \"tools\"} -> {}
