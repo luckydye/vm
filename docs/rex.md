@@ -16,8 +16,11 @@ Leave it running. It polls `vm ls --json` every few seconds:
   A stale listing therefore cannot boot a new one. Exiting the shell starts a
   new one, so the session stays.
 - The sessions it made are remembered in `~/.vm/rex.json`. Closing a session
-  keeps it closed while its VM keeps running; `vm rex reopen NAME` brings it
-  back, or `vm rex reopen` brings back every closed one.
+  or its last tab makes it create a new one within a few seconds, so it comes
+  back. `vm rex reopen NAME` replaces one now, which also switches an old
+  session to the current shell loop; without a NAME it replaces every running
+  VM's session. On Rex 1.0.1 and later, Settings → Interface → Closing tabs
+  can keep the session open with no tabs instead.
 - A session keeps the VM attached, so the VM does not idle-suspend while its
   session exists.
 

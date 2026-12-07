@@ -141,9 +141,9 @@ fn rex_reopen(names: &[String]) {
     file.write_all(request.as_bytes())
         .unwrap_or_else(|error| fail(format!("failed to write {}: {error}", path.display())));
     match names {
-        [] => println!("vm rex: will reopen every closed VM session"),
-        [name] => println!("vm rex: will reopen the session for {name}"),
-        names => println!("vm rex: will reopen sessions for {}", names.join(", ")),
+        [] => println!("vm rex: will replace every running VM session"),
+        [name] => println!("vm rex: will replace the session for {name}"),
+        names => println!("vm rex: will replace sessions for {}", names.join(", ")),
     }
 }
 

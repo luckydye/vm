@@ -25,7 +25,7 @@ if not locked.ok then
 end
 
 local function fresh()
-  return { sessions = {}, closed = {} }
+  return { sessions = {} }
 end
 
 local function load()
@@ -36,7 +36,7 @@ local function load()
   local ok, state = pcall(rex.json.decode, text)
   if not ok or type(state) ~= "table" then return fresh() end
   state.sessions = state.sessions or {}
-  state.closed = state.closed or {}
+  state.closed = nil
   return state
 end
 
@@ -76,25 +76,6 @@ local function sync()
   local state = load()
   local changed = false
 
-  -- `vm rex reopen` leaves names here for the next sync.
-  local requests = io.open(home .. "/rex.reopen", "r")
-  if requests then
-    local text = requests:read("*a")
-    requests:close()
-    os.remove(home .. "/rex.reopen")
-    for name in text:gmatch("[^\n]+") do
-      if name == "*" then
-        for closed in pairs(state.closed) do
-          state.closed[closed] = nil
-          changed = true
-        end
-      elseif state.closed[name] ~= nil then
-        state.closed[name] = nil
-        changed = true
-      end
-    end
-  end
-
   -- init.lua uses this to open panes in the same VM and to find the viewer.
   if state.vm ~= vm then
     state.vm = vm
@@ -109,16 +90,36 @@ local function sync()
     return err == nil
   end
 
-  -- Forget deleted VMs, including the fact that their session was closed.
+  -- `vm rex reopen` leaves names here for the next sync. It replaces the
+  -- named session, which also switches an old one to the current command.
+  local requests = io.open(home .. "/rex.reopen", "r")
+  if requests then
+    local text = requests:read("*a")
+    requests:close()
+    os.remove(home .. "/rex.reopen")
+    for name in text:gmatch("[^\n]+") do
+      local names = {}
+      if name == "*" then
+        for running_name in pairs(running) do
+          names[#names + 1] = running_name
+        end
+      else
+        names[1] = name
+      end
+      for _, target in ipairs(names) do
+        local id = state.sessions[target] or by_label[target]
+        if id ~= nil and destroy(id) then
+          state.sessions[target] = nil
+          changed = true
+        end
+      end
+    end
+  end
+
+  -- Forget deleted VMs.
   for name, id in pairs(state.sessions) do
     if present[name] == nil and destroy(id) then
       state.sessions[name] = nil
-      changed = true
-    end
-  end
-  for name in pairs(state.closed) do
-    if present[name] == nil then
-      state.closed[name] = nil
       changed = true
     end
   end
@@ -128,20 +129,18 @@ local function sync()
     if present[name] ~= "running" then
       if destroy(id) then
         state.sessions[name] = nil
-        state.closed[name] = nil
         changed = true
       end
     elseif not live[id] then
-      -- The person closed it, so leave it closed while this VM keeps running.
+      -- Closed from a client; the create loop makes a new one below.
       state.sessions[name] = nil
-      state.closed[name] = true
       changed = true
     end
   end
 
   -- Adopt sessions made before this command last stopped.
   for name in pairs(running) do
-    if state.sessions[name] == nil and not state.closed[name] and by_label[name] then
+    if state.sessions[name] == nil and by_label[name] then
       state.sessions[name] = by_label[name]
       changed = true
     end
@@ -150,7 +149,7 @@ local function sync()
   -- One session per running VM. --no-create attaches through the guest agent
   -- but never makes a VM.
   for name in pairs(running) do
-    if state.sessions[name] == nil and not state.closed[name] then
+    if state.sessions[name] == nil then
       local created, create_err = rex.call("session.create", {
         label = name,
         initial_windows = { {

@@ -265,16 +265,17 @@ it stops."
             description: "\
 Keeps one session per running VM in the local Rex server, named after the
 VM, so every VM is reachable from one Rex host. A VM that starts gets a
-session, and a VM that stops loses it. Exiting the shell in a session starts
-a new one, so the session stays. Closing a session leaves it closed while
-its VM keeps running; `reopen` brings it back, every closed one without a
-NAME. See docs/rex.md."
+session, and a VM that stops loses it. Exiting the shell starts a new one,
+and closing a session or its last tab makes a new one within a few seconds,
+so the session stays. `reopen` replaces a VM's session now, to restart it or
+switch an old session to the current shell; without a NAME it replaces every
+running VM's session. See docs/rex.md."
                 .into(),
             options: vec![],
             examples: &[
                 ("vm rex", ""),
-                ("vm rex reopen", "bring back every closed VM session"),
-                ("vm rex reopen hasty-quail", "bring back one"),
+                ("vm rex reopen hasty-quail", "replace one session now"),
+                ("vm rex reopen", "replace every running VM's session"),
             ],
         },
         Command {
