@@ -45,12 +45,15 @@ persistent VMs and VMs that were already running stay up.
 
 Without --persist the VM is ephemeral and deleted when it stops. Running
 `vm run NAME` for a stopped persistent VM starts it again with its disk
-intact; hardware options only apply when a VM is created. A persistent VM
-starts with the buckets it was last given with --store, and the directories
-it was last given with --mount, unless new ones are named. Seeds, stores and
-environment apply when a VM starts, so they cannot be changed on one that is
-already running; --mount on a running VM is accepted only with the mounts it
-runs with.
+intact; hardware options only apply when a VM is created. With --no-create,
+vm attaches only to a VM that already exists, for scripts that must not add
+one.
+
+A persistent VM starts with the buckets it was last given with --store, and
+the directories it was last given with --mount, unless new ones are named.
+Seeds, stores and environment apply when a VM starts, so they cannot be
+changed on one that is already running; --mount on a running VM is accepted
+only with the mounts it runs with.
 
 NAME may be NODE/NAME to use a node from ~/.vm/nodes. --node NAME picks a
 node explicitly and --any picks the least loaded node with room. A remote
@@ -96,6 +99,10 @@ that no client is attached to pauses with it. `vm ls` shows suspended VMs."
                 (
                     "--wait-network",
                     "Return only once the guest has network and DNS (about a second more)".into(),
+                ),
+                (
+                    "--no-create",
+                    "Attach to an existing VM; never create one".into(),
                 ),
                 (
                     "--mount HOST:GUEST[:ro]",
@@ -157,22 +164,26 @@ that no client is attached to pauses with it. `vm ls` shows suspended VMs."
         Command {
             name: "ls",
             group: "VMs",
-            usage: "vm ls [--node NAME | --local]",
+            usage: "vm ls [--node NAME | --local] [--json]",
             summary: "List VMs",
             description: "\
 Lists all VMs with their state, whether they persist, and their hardware.
 VMs on configured nodes are included and named NODE/NAME. In a pipe it
 prints only the names, one per line, so `vm ls | vm stop` works across the
-pool. --node lists one node and --local skips the configured nodes."
+pool. --node lists one node and --local skips the configured nodes.
+--json prints each VM's name, state, persistence, hardware and mounts, for
+scripts such as `vm rex`."
                 .into(),
             options: vec![
                 ("--node NAME", "List only this node".into()),
                 ("--local", "List only this machine".into()),
+                ("--json", "Print VMs as JSON".into()),
             ],
             examples: &[
                 ("vm ls", ""),
                 ("vm ls --node mini", "VMs on one node"),
                 ("vm ls | vm stop --delete", "delete all VMs in the pool"),
+                ("vm ls --json | jq -r '.vms[].name'", "names for a script"),
             ],
         },
         Command {
@@ -244,6 +255,26 @@ it stops."
                 ("ssh vm-$vm", "the same with plain ssh"),
                 ("vm ssh $vm uptime", "run a command"),
                 ("vm ssh $vm -L 8080:localhost:8080", "forward a port"),
+            ],
+        },
+        Command {
+            name: "rex",
+            group: "Access",
+            usage: "vm rex [reopen [NAME...]]",
+            summary: "Show every running VM as a session in Rex",
+            description: "\
+Keeps one session per running VM in the local Rex server, named after the
+VM, so every VM is reachable from one Rex host. A VM that starts gets a
+session, and a VM that stops loses it. Exiting the shell in a session starts
+a new one, so the session stays. Closing a session leaves it closed while
+its VM keeps running; `reopen` brings it back, every closed one without a
+NAME. See docs/rex.md."
+                .into(),
+            options: vec![],
+            examples: &[
+                ("vm rex", ""),
+                ("vm rex reopen", "bring back every closed VM session"),
+                ("vm rex reopen hasty-quail", "bring back one"),
             ],
         },
         Command {

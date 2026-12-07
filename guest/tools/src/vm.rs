@@ -1,18 +1,17 @@
-//! Inside a VM: look at the VM's own screen in the terminal.
+//! Inside a VM: look at and control the VM's own screen in the terminal.
 //!
 //! The host's `vm` drives VMs from the machine it runs on. This is the guest's
 //! copy, so it needs no VM name: it always means the VM it runs in.
+use crate::input::{self, Frame};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::fd::AsRawFd,
     process::{Command, Stdio},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
-/// Ctrl+] detaches, as in the host's `vm screen`.
-const QUIT: u8 = 0x1d;
 const IMAGE_IDS: [u32; 2] = [1, 2];
 /// Kitty graphics protocol payloads are at most 4096 bytes per escape.
 const PAYLOAD: usize = 4096;
@@ -54,9 +53,9 @@ fn usage(stream: &mut impl Write) {
          \x20      vm help\n\
          \n\
          Inside a VM. `vm screen` streams this VM's screen into the terminal\n\
-         with the kitty graphics protocol (Ghostty, Kitty, WezTerm); Ctrl+]\n\
-         detaches. `vm screenshot` saves one frame as a PNG (screen.png unless\n\
-         FILE is given, or stdout for -).\n"
+         with the kitty graphics protocol (Ghostty, Kitty, WezTerm); keys and\n\
+         the mouse control the VM, and Ctrl+] detaches. `vm screenshot` saves\n\
+         one frame as a PNG (screen.png unless FILE is given, or stdout for -).\n"
     );
 }
 
@@ -190,30 +189,6 @@ fn base64(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn waiting(seconds: f64) -> bool {
-    let stdin = io::stdin();
-    if unsafe { libc::isatty(stdin.as_raw_fd()) } != 1 {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds));
-        return false;
-    }
-    let timeout = (seconds * 1000.0).clamp(0.0, i32::MAX as f64) as i32;
-    let mut poll = libc::pollfd {
-        fd: stdin.as_raw_fd(),
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    if unsafe { libc::poll(&mut poll, 1, timeout) } <= 0 {
-        return false;
-    }
-    let mut bytes = [0u8; 64];
-    match stdin.lock().read(&mut bytes) {
-        // A closed terminal ends the stream too.
-        Ok(0) => true,
-        Ok(count) => bytes[..count].contains(&QUIT),
-        Err(_) => true,
-    }
-}
-
 fn screen(args: &[String]) -> Result<(), String> {
     if unsafe { libc::isatty(io::stdout().as_raw_fd()) } != 1 {
         return Err("vm screen draws into a terminal".into());
@@ -251,12 +226,13 @@ fn screen(args: &[String]) -> Result<(), String> {
     };
 
     let mut stdout = io::stdout();
-    let _ = stdout.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J");
+    let _ = stdout.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h");
     let _ = stdout.flush();
+    let input = input::Input::start(environment.clone());
 
-    let result = stream(&environment, fps);
+    let result = stream(&environment, fps, &input);
 
-    let _ = stdout.write_all(b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?25h\x1b[?1049l");
+    let _ = stdout.write_all(b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?25h\x1b[?1049l");
     let _ = stdout.flush();
     if let Some(termios) = original {
         unsafe {
@@ -266,11 +242,14 @@ fn screen(args: &[String]) -> Result<(), String> {
     result
 }
 
-fn stream(environment: &BTreeMap<String, String>, fps: u32) -> Result<(), String> {
+fn stream(environment: &BTreeMap<String, String>, fps: u32, input: &input::Input) -> Result<(), String> {
     let mut previous_id: Option<u32> = None;
     let mut last_png: Option<Vec<u8>> = None;
     let mut last_size: Option<(u16, u16, f64, f64)> = None;
     loop {
+        if input.quit() {
+            break;
+        }
         let started = Instant::now();
         let size = terminal_size().map_err(|error| error.to_string())?;
         if last_size.is_some() && last_size != Some(size) {
@@ -297,10 +276,17 @@ fn stream(environment: &BTreeMap<String, String>, fps: u32) -> Result<(), String
             draw(image_id, previous_id, image_columns, image_rows, &png).map_err(|error| error.to_string())?;
             previous_id = Some(image_id);
             last_png = Some(png);
+            input.set_frame(Frame {
+                terminal_width: f64::from(image_columns) * cell_width,
+                terminal_height: f64::from(image_rows) * cell_height,
+                width,
+                height,
+            });
         }
         let elapsed = started.elapsed().as_secs_f64();
-        if waiting((1.0 / f64::from(fps) - elapsed).max(0.0)) {
-            break;
+        let frame = 1.0 / f64::from(fps);
+        if elapsed < frame {
+            std::thread::sleep(Duration::from_secs_f64(frame - elapsed));
         }
     }
     Ok(())

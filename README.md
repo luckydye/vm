@@ -38,6 +38,7 @@ vm stop $vm                                   # the VM and its disk are deleted
 - **The tools are preinstalled.** Debian, mise, Claude Code, OpenCode, passwordless `sudo` and podman are in the base image. Agent tokens come from your shell, never as arguments.
 - **Commits come back as branches.** `vm pull $vm` fetches the VM's branches into your repo as `$vm/BRANCH`. You review and push from the host with your own git credentials.
 - **A desktop when you need one.** `vm ui` opens a window with the screen, mouse, keyboard, sound and clipboard. `vm screenshot`, `vm click` and `vm type` drive it from scripts.
+- **Every VM is a Rex session.** `vm rex` keeps one session per running VM in your Rex server, so one client reaches every VM from one host.
 
 ## Install
 
@@ -141,6 +142,7 @@ vm run "$vm" -- podman pull registry.example.com/team/app
 * [Getting started](docs/getting-started.md): install, first VM, seeds, mounts, getting work back.
 * [VMs](docs/vms.md), [shells](docs/shells.md)
 * [Shared store](docs/store.md), [your own commands](docs/commands.md), [agents over MCP](docs/mcp.md)
+* [Rex sessions](docs/rex.md): every running VM as a session in Rex
 * [Screen and input](docs/screen.md)
 * [Nodes](docs/nodes.md) and [remote provisioning](docs/serve.md)
 * [Telemetry](docs/telemetry.md)

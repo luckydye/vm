@@ -2,6 +2,7 @@
 pub mod agent;
 pub mod clipboard;
 pub mod cursor;
+pub mod input;
 pub mod vm;
 
 use std::{

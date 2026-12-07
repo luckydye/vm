@@ -5,6 +5,7 @@ A guest agent on a virtio console serves shells, commands and TCP tunnels, so no
 ```sh
 vm run $vm                    # start it, or just print its name if it already runs
 vm run $vm --                 # interactive shell
+vm run $vm --no-create --     # attach to an existing VM, never create one
 vm run $vm -- htop            # interactive programs get a terminal
 echo hello | vm run $vm -- cat   # in pipes: no terminal, separate stdout and stderr
 vm ssh $vm                    # regular ssh, tunneled through the agent

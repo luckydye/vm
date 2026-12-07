@@ -83,12 +83,101 @@ pub fn main() {
         "scroll" => scroll(args),
         "nodes" => nodes_command(args),
         "serve" => serve_command(args),
+        "rex" => rex(args),
         "ui" => ui_command(args),
         "store" => store_command(args),
         "mcp" => mcp_command(args),
         "__vmm" => vmm_process(args),
         _ => user_command(command, args),
     }
+}
+
+/// Keeps a session named after every running VM in the local Rex server.
+fn rex(args: &[String]) {
+    match args {
+        [] => {}
+        [command, names @ ..] if command == "reopen" => {
+            rex_reopen(names);
+            return;
+        }
+        _ => usage_error("rex"),
+    }
+    let vm = env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .unwrap_or_else(|error| fail(error));
+    let rex = rex_binary();
+    let mut child = Command::new(&rex)
+        .args(["--autostart=false", "do", "-"])
+        .arg(format!("vm={}", vm.display()))
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|error| fail(format!("failed to run {}: {error}", rex.display())));
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    stdin
+        .write_all(include_str!("rex.lua").as_bytes())
+        .unwrap_or_else(|error| fail(format!("failed to send the script to rex: {error}")));
+    drop(stdin);
+    let status = child.wait().unwrap_or_else(|error| fail(format!("failed to wait for rex: {error}")));
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+/// Asks the running `vm rex` to reopen one or every closed VM session.
+fn rex_reopen(names: &[String]) {
+    let path = instance::home().join("rex.reopen");
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .unwrap_or_else(|error| fail(format!("failed to write {}: {error}", path.display())));
+    let mut request = String::new();
+    if names.is_empty() {
+        request.push_str("*\n");
+    } else {
+        for name in names {
+            request.push_str(name);
+            request.push('\n');
+        }
+    }
+    file.write_all(request.as_bytes())
+        .unwrap_or_else(|error| fail(format!("failed to write {}: {error}", path.display())));
+    match names {
+        [] => println!("vm rex: will reopen every closed VM session"),
+        [name] => println!("vm rex: will reopen the session for {name}"),
+        names => println!("vm rex: will reopen sessions for {}", names.join(", ")),
+    }
+}
+
+/// The Rex CLI, including the app bundle's copy, since init.lua starts this
+/// with the server's small PATH.
+fn rex_binary() -> PathBuf {
+    if let Some(path) = env::var_os("REX") {
+        return PathBuf::from(path);
+    }
+    if let Some(directory) = env::var_os("REX_BIN_DIR") {
+        let path = PathBuf::from(directory).join("rex");
+        if path.is_file() {
+            return path;
+        }
+    }
+    if let Some(home) = env::var_os("HOME") {
+        for path in [
+            PathBuf::from(&home).join(".local/bin/rex"),
+            PathBuf::from(&home).join(
+                "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex",
+            ),
+        ] {
+            if path.is_file() {
+                return path;
+            }
+        }
+    }
+    for path in ["/usr/bin/rex", "/usr/local/bin/rex"] {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return path;
+        }
+    }
+    PathBuf::from("rex")
 }
 
 fn user_commands_dir() -> PathBuf {
@@ -251,6 +340,8 @@ impl Vm {
 
 struct RunOptions {
     name: Option<String>,
+    /// Attach to a VM that already exists instead of creating one.
+    no_create: bool,
     /// Minutes without clients before the VM suspends, 0 for never.
     idle_suspend: Option<u64>,
     wait_network: bool,
@@ -277,6 +368,7 @@ fn run(args: &[String]) {
     let started = Instant::now();
     let mut options = RunOptions {
         name: None,
+        no_create: false,
         idle_suspend: None,
         wait_network: false,
         mounts: Vec::new(),
@@ -302,6 +394,7 @@ fn run(args: &[String]) {
         }
         match arg.as_str() {
             "--wait-network" => options.wait_network = true,
+            "--no-create" => options.no_create = true,
             "--idle-suspend" => {
                 options.idle_suspend = Some(parse(args.next(), "--idle-suspend"));
                 options.start_flags = true;
@@ -382,6 +475,9 @@ fn run(args: &[String]) {
     if options.any && options.node.is_some() {
         fail("--any and --node cannot be combined");
     }
+    if options.no_create && options.name.is_none() {
+        fail("--no-create needs a VM name");
+    }
 
     let placement = if options.any {
         place_any(&options)
@@ -439,6 +535,7 @@ fn run_local(options: RunOptions, started: Instant) {
                     }
                 }
             }
+            Err(_) if options.no_create => fail(format!("VM {name} does not exist")),
             Err(_) => (
                 Vm::Booting(
                     instance::create(&name, &hardware, options.image.as_deref()).unwrap_or_else(|error| fail(error)),
@@ -554,6 +651,18 @@ fn run_remote(node: node::Node, options: RunOptions) {
         None => None,
     };
     let hardware = options.hardware;
+    if options.no_create {
+        let name = options.name.as_deref().unwrap_or_else(|| fail("--no-create needs a VM name"));
+        let reply = node::rpc(&node, &serve::Request::Ls).unwrap_or_else(|error| fail(error));
+        let exists = reply
+            .vms
+            .unwrap_or_default()
+            .into_iter()
+            .any(|vm| vm.name == name && !matches!(vm.state(), serve::State::Stopped));
+        if !exists {
+            fail(format!("VM {}/{name} does not exist or is stopped", node.name));
+        }
+    }
     let request = serve::Request::Run {
         name: options.name,
         base: image,
@@ -940,11 +1049,13 @@ fn store_command(args: &[String]) {
 fn list(args: &[String]) {
     let mut node_name = None;
     let mut local_only = false;
+    let mut as_json = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--local" => local_only = true,
             "--node" => node_name = Some(args.next().unwrap_or_else(|| usage_error("ls")).clone()),
+            "--json" => as_json = true,
             _ => usage_error("ls"),
         }
     }
@@ -975,6 +1086,26 @@ fn list(args: &[String]) {
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
+    if as_json {
+        let vms: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(name, vm)| {
+                serde_json::json!({
+                    "name": name,
+                    "state": state_name(vm.state()),
+                    "persist": vm.hardware.persist,
+                    "cpus": vm.hardware.cpus,
+                    "memory_mib": vm.hardware.memory_mib,
+                    "disk_gib": vm.hardware.disk_gib,
+                    "size": format!("{}x{}", vm.hardware.width, vm.hardware.height),
+                    "mounts": vm.mounts.iter().map(|mount| mount.spec()).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::json!({ "vms": vms }));
+        return;
+    }
+
     // In pipes only the names, one per line, as in `vm ls | vm stop`.
     if !io::stdout().is_terminal() {
         for (name, _) in entries {
@@ -991,16 +1122,20 @@ fn list(args: &[String]) {
         println!(
             "{:<30} {:<9} {:<8} {:>4} {:>6}Mi {:>6}Gi",
             name,
-            match vm.state() {
-                serve::State::Suspended => "suspended",
-                serve::State::Running => "running",
-                serve::State::Stopped => "stopped",
-            },
+            state_name(vm.state()),
             if vm.hardware.persist { "yes" } else { "no" },
             vm.hardware.cpus,
             vm.hardware.memory_mib,
             vm.hardware.disk_gib,
         );
+    }
+}
+
+fn state_name(state: serve::State) -> &'static str {
+    match state {
+        serve::State::Stopped => "stopped",
+        serve::State::Running => "running",
+        serve::State::Suspended => "suspended",
     }
 }
 

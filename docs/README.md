@@ -5,6 +5,7 @@
 * [Shells and commands](shells.md): `vm run`, `vm ssh`, ssh hosts, clipboard.
 * [Files](../README.md#files): mounts, seeds, environment, private registries.
 * [Shared store](store.md): buckets, versions, audit log.
+* [Rex sessions](rex.md): every running VM as a session in Rex.
 * [Your own commands](commands.md): commands in `~/.vm/commands`.
 * [Agents over MCP](mcp.md): `vm mcp` and its tools.
 * [Screen and input](screen.md): `vm ui`, CLI input, graphics stack.

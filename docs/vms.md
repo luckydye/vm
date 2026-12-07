@@ -12,6 +12,7 @@ vm stop $vm                  # ephemeral VMs are deleted
 vm stop sandbox --delete     # delete a persistent VM and its disk
 vm ls | vm stop             # stop all VMs
 vm ls | vm stop --delete    # delete all VMs
+vm ls --json                # names, states, hardware and mounts for scripts
 ```
 
 The first `run` decompresses the base image once; later VMs clone it in milliseconds. `run` returns as soon as the guest agent is up, and the network follows a moment later unless you pass `--wait-network`.
