@@ -16,21 +16,25 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read, Write},
-    iter,
     os::{fd::FromRawFd, unix::ffi::OsStrExt},
     process,
     sync::{
         Arc, Mutex,
         atomic::{AtomicI32, Ordering},
-        mpsc::{Receiver, channel},
+        mpsc::{Receiver, RecvTimeoutError, channel},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 /// Frames alternate between two images, so the previous frame stays visible
 /// until the next one is fully received and only then gets deleted.
 const IMAGE_IDS: [u32; 2] = [1, 2];
 const PLACEMENT_ID: u32 = 1;
+/// How long to keep the drawn frame after the guest changed the display size,
+/// whose first frames are the previous picture stretched or a cleared screen,
+/// so the view does not flash before the guest has drawn again.
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 /// Kitty keyboard flags: disambiguate keys, report releases, report all keys,
 /// and report the text each key typed.
 const KEYBOARD_FLAGS: u32 = 1 | 2 | 8 | 16;
@@ -108,11 +112,22 @@ fn show(
     let window = terminal_size()?;
     resize(u32::from(window.width), u32::from(window.height))?;
     let mut last = None;
+    let mut drawn: Option<(u32, u32)> = None;
+    let mut settle_at: Option<Instant> = None;
     let mut frames_drawn = 0usize;
-    while let Ok(event) = receiver.recv() {
+    loop {
+        // Wait for a frame, or for the guest to finish taking a new size.
+        let event = match settle_at {
+            Some(at) => match receiver.recv_timeout(at.saturating_duration_since(Instant::now())) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("the VM stopped")),
+            },
+            None => Some(receiver.recv().map_err(|_| io::Error::other("the VM stopped"))?),
+        };
         // Only the newest frame matters; older ones would just add latency.
         let mut resized = false;
-        for event in iter::once(event).chain(receiver.try_iter()) {
+        for event in event.into_iter().chain(receiver.try_iter()) {
             match event {
                 Event::Frame(frame) => last = Some(frame),
                 Event::Resized => resized = true,
@@ -122,13 +137,23 @@ fn show(
         if resized {
             let window = terminal_size()?;
             resize(u32::from(window.width), u32::from(window.height))?;
-            io::stdout().write_all(b"\x1b[2J")?;
         }
         let Some(frame) = &last else { continue };
+        let size = (frame.width, frame.height);
+        // The guest's first frames in a new mode are the previous picture
+        // stretched or a cleared screen. Keep the drawn frame until it has
+        // drawn again, and then show the newest.
+        if settle_at.is_none() && drawn.is_some_and(|drawn| drawn != size) {
+            settle_at = Some(Instant::now() + RESIZE_SETTLE);
+        }
+        if settle_at.is_some_and(|at| Instant::now() < at) {
+            continue;
+        }
+        settle_at = None;
+        drawn = Some(size);
         *geometry.lock().unwrap() = Some(draw(frame, frames_drawn)?);
         frames_drawn += 1;
     }
-    Err(io::Error::other("the VM stopped"))
 }
 
 fn enter() -> io::Result<()> {
