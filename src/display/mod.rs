@@ -72,9 +72,14 @@ impl DisplayBuffer {
         (self.width, self.height)
     }
 
+    /// Whether the guest has configured a scanout yet.
+    pub fn configured(&self) -> bool {
+        self.width != 0 && self.height != 0
+    }
+
     /// Returns `None` until the guest has configured a scanout.
     pub fn capture(&self) -> Option<Capture> {
-        if self.width == 0 || self.height == 0 {
+        if !self.configured() {
             return None;
         }
         Some(match self.iosurface_id {

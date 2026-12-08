@@ -512,16 +512,20 @@ fn stream_bgra_frames(writer: &Mutex<&UnixStream>, context: &Context<'_>) -> io:
     while !hung_up(&writer.lock().unwrap()) {
         let (capture, (x, y, width, height)) = {
             let display = context.display.lock().unwrap();
+            // A stream can open before the guest configures a scanout, so wait
+            // for the first frame instead of taking one that is not there.
             let (display, _) = display::PRESENTED
-                .wait_timeout_while(display, HANG_UP_CHECK_INTERVAL, |display| last_sequence == Some(display.sequence()))
+                .wait_timeout_while(display, HANG_UP_CHECK_INTERVAL, |display| {
+                    !display.configured() || last_sequence == Some(display.sequence())
+                })
                 .unwrap();
+            let Some((capture, damage)) = display.capture_with_damage() else {
+                continue;
+            };
             let sequence = display.sequence();
             if last_sequence == Some(sequence) {
                 continue;
             }
-            let (capture, damage) = display
-                .capture_with_damage()
-                .expect("a presented frame has a configured display");
             let previous = last_sequence.replace(sequence);
             let rect = match previous {
                 // Sending only changes keeps the stream small, but a client
