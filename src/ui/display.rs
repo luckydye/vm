@@ -24,7 +24,7 @@ use std::{
     io::{self, Read},
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const FPS: u32 = 60;
@@ -32,6 +32,12 @@ const FPS: u32 = 60;
 /// How long the pane keeps a size before the guest is asked to take it, so
 /// dragging the window does not resize the guest on every step.
 const RESIZE_DELAY: Duration = Duration::from_millis(300);
+/// How long to keep the current frame after the guest changed the display
+/// size, whose first frames are the previous picture stretched or a cleared
+/// screen, so the pane does not flash before the guest has drawn again.
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+/// How often to take a newer frame while the display settles.
+const RESIZE_POLL: Duration = Duration::from_millis(10);
 /// How long to wait before opening the cursor stream again, which a restarted
 /// guest agent ends.
 const CURSOR_RETRY: Duration = Duration::from_millis(500);
@@ -272,10 +278,26 @@ async fn stream(name: String, sink: PeriodSink, this: WeakEntity<Display>, cx: &
         while let Ok(next) = frames.try_recv() {
             newest = next;
         }
-        let decoded = match newest {
+        let mut decoded = match newest {
             Ok(decoded) => decoded,
             Err(error) => return error,
         };
+        // The guest's first frames in a new mode are the previous picture
+        // stretched or a cleared screen. Keep the frame on screen until it has
+        // drawn again, and then show the newest of what arrived meanwhile.
+        let shown = this.read_with(cx, |this, _| this.screen).unwrap_or_default();
+        if shown.width != 0 && shown != size(decoded.width, decoded.height) {
+            let settle = Instant::now() + RESIZE_SETTLE;
+            while Instant::now() < settle {
+                while let Ok(next) = frames.try_recv() {
+                    decoded = match next {
+                        Ok(next) => next,
+                        Err(error) => return error,
+                    };
+                }
+                cx.background_executor().timer(RESIZE_POLL).await;
+            }
+        }
         let screen = size(decoded.width, decoded.height);
         let buffer = RgbaImage::from_raw(decoded.width, decoded.height, decoded.bgra)
             .expect("a decoded frame holds width times height pixels");
