@@ -50,8 +50,8 @@ pub struct Settings {
     /// The size of body text in pixels, one of [`TEXT_SIZES`]. Everything
     /// else in the window scales with it.
     pub text_size: u8,
-    /// Whether the error notice's button posts a report to the endpoint this
-    /// build was made with. Reports always go to `errors.log` in the vm home.
+    /// Whether the error notice's button posts a report to the metrics
+    /// endpoint. Reports always go to `errors.log` in the vm home.
     pub send_error_reports: bool,
 }
 

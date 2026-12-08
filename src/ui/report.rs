@@ -1,7 +1,7 @@
 //! Error reports from `vm ui`: the notice's button appends a failed run's
-//! error to `errors.log` in the vm home, and, when the build has an endpoint,
-//! also posts it in the query string there, with the build's token as the
-//! bearer, so a stock nginx access log keeps it where `grep` finds it.
+//! error to `errors.log` in the vm home, and posts it in the query string to
+//! the metrics endpoint, with the build's token as the bearer, so a stock
+//! nginx access log keeps it where `grep` finds it.
 
 use crate::{instance, telemetry};
 use serde_json::json;
@@ -17,21 +17,16 @@ use std::{
     time::Duration,
 };
 
-/// The endpoint a build was made with, `None` when it was made without one.
-const ENDPOINT: Option<&str> = option_env!("VM_ERROR_REPORT_URL");
-/// The bearer token of that endpoint, when the build was made with one.
+/// Where reports are posted.
+const ENDPOINT: &str = "http://metrics.lkydy.dev/report";
+/// The bearer token of the endpoint, when the build was made with one.
 const TOKEN: Option<&str> = option_env!("VM_ERROR_REPORT_TOKEN");
 /// A report must never keep the window waiting.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Whether this build has somewhere to post reports.
-pub fn configured() -> bool {
-    ENDPOINT.is_some_and(|url| !url.is_empty())
-}
-
 /// Where a filed report went besides the log.
 pub enum Delivery {
-    /// The build has no endpoint, or reports are not sent.
+    /// Reports are not sent.
     Local,
     Sent,
     /// The log has it, but the endpoint did not get it.
@@ -45,8 +40,8 @@ pub struct Filed {
 }
 
 /// Appends `error` with what describes the build it happened in to
-/// `errors.log` in the vm home, then, when `send` is set and the build has an
-/// endpoint, posts it to that endpoint too.
+/// `errors.log` in the vm home, then posts it to the metrics endpoint when
+/// `send` is set.
 pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, String> {
     let reported_at = telemetry::now();
     let line = json!({
@@ -68,10 +63,9 @@ pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, S
         .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
 
-    let url = if send { ENDPOINT.filter(|url| !url.is_empty()) } else { None };
-    let Some(url) = url else {
+    if !send {
         return Ok(Filed { path, delivery: Delivery::Local });
-    };
+    }
     // Spaces go as `+` to keep the log readable, and newlines as `%0A` to keep
     // a report on one line, as a form body would.
     let query = format!(
@@ -82,9 +76,9 @@ pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, S
         encode(env::consts::ARCH),
         machine.map_or_else(String::new, |machine| format!("&machine={}", encode(machine))),
     );
-    let separator = if url.contains('?') { '&' } else { '?' };
+    let separator = if ENDPOINT.contains('?') { '&' } else { '?' };
     let token = TOKEN.filter(|token| !token.is_empty());
-    let delivery = match post(&format!("{url}{separator}{query}"), token) {
+    let delivery = match post(&format!("{ENDPOINT}{separator}{query}"), token) {
         Ok(()) => Delivery::Sent,
         Err(error) => Delivery::Failed(error),
     };
