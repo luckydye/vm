@@ -9,12 +9,20 @@ use std::{
     io::{self, Write},
     os::fd::AsRawFd,
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
 const IMAGE_IDS: [u32; 2] = [1, 2];
 /// Kitty graphics protocol payloads are at most 4096 bytes per escape.
 const PAYLOAD: usize = 4096;
+/// How long to keep the drawn frame after the guest changed the display size,
+/// whose first frames are the previous picture stretched or a cleared screen,
+/// so the view does not flash before the guest has drawn again.
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+/// How often the viewer checks for Ctrl+] while no frame arrives.
+const QUIT_CHECK: Duration = Duration::from_millis(100);
 
 pub fn run(arguments: Vec<String>) -> i32 {
     let mut arguments = arguments.into_iter();
@@ -95,9 +103,12 @@ fn wayland_environment() -> BTreeMap<String, String> {
     environment
 }
 
+/// A PNG of the screen. The fastest compression level takes about half the
+/// time of grim's default for a slightly larger image, and the terminal
+/// decodes either just as fast.
 fn capture(environment: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
     let output = Command::new("grim")
-        .args(["-t", "png", "-"])
+        .args(["-t", "png", "-l", "1", "-"])
         .envs(environment)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -193,7 +204,7 @@ fn screen(args: &[String]) -> Result<(), String> {
     if unsafe { libc::isatty(io::stdout().as_raw_fd()) } != 1 {
         return Err("vm screen draws into a terminal".into());
     }
-    let mut fps = 10u32;
+    let mut fps = 30u32;
     match args {
         [] => {}
         [flag, value] if flag == "--fps" => {
@@ -242,51 +253,83 @@ fn screen(args: &[String]) -> Result<(), String> {
     result
 }
 
+/// Captures on a thread of its own, so grim takes the next frame while the
+/// terminal receives this one, instead of one waiting for the other.
 fn stream(environment: &BTreeMap<String, String>, fps: u32, input: &input::Input) -> Result<(), String> {
+    let interval = Duration::from_secs(1) / fps;
+    thread::scope(|scope| {
+        // One frame waits at most, so a slow terminal gets fresh frames, not a backlog.
+        let (sender, frames) = mpsc::sync_channel(1);
+        scope.spawn(move || {
+            loop {
+                let started = Instant::now();
+                let png = capture(environment);
+                let failed = png.is_err();
+                // The viewer quit and dropped its end.
+                if sender.send(png).is_err() || failed {
+                    return;
+                }
+                thread::sleep(interval.saturating_sub(started.elapsed()));
+            }
+        });
+        show(frames, input)
+    })
+}
+
+/// Draws the frames of [`stream`] until the user quits.
+fn show(frames: mpsc::Receiver<Result<Vec<u8>, String>>, input: &input::Input) -> Result<(), String> {
     let mut previous_id: Option<u32> = None;
     let mut last_png: Option<Vec<u8>> = None;
+    let mut drawn_size: Option<(u32, u32)> = None;
+    let mut settle_at: Option<Instant> = None;
     let mut last_size: Option<(u16, u16, f64, f64)> = None;
-    loop {
-        if input.quit() {
-            break;
-        }
-        let started = Instant::now();
+    let mut redraw = false;
+    while !input.quit() {
+        let png = match frames.recv_timeout(QUIT_CHECK) {
+            Ok(png) => png?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the capture thread sends why it stopped"),
+        };
         let size = terminal_size().map_err(|error| error.to_string())?;
         if last_size.is_some() && last_size != Some(size) {
-            let mut stdout = io::stdout();
-            let _ = stdout.write_all(b"\x1b[2J");
-            let _ = stdout.flush();
-            last_png = None;
+            // The placement keeps its cells, so drawing again fits the frame to
+            // the new terminal without clearing the one that is up.
+            redraw = true;
         }
         last_size = Some(size);
         let (columns, rows, cell_width, cell_height) = size;
 
-        let png = capture(environment)?;
-        if last_png.as_deref() != Some(png.as_slice()) {
-            let (width, height) = png_size(&png)?;
-            let fit = (f64::from(columns) * cell_width / f64::from(width))
-                .min(f64::from(rows) * cell_height / f64::from(height));
-            let image_columns = ((f64::from(width) * fit / cell_width) as u32).max(1);
-            let image_rows = ((f64::from(height) * fit / cell_height) as u32).max(1);
-            let image_id = if previous_id == Some(IMAGE_IDS[1]) {
-                IMAGE_IDS[0]
-            } else {
-                IMAGE_IDS[1]
-            };
-            draw(image_id, previous_id, image_columns, image_rows, &png).map_err(|error| error.to_string())?;
-            previous_id = Some(image_id);
-            last_png = Some(png);
-            input.set_frame(Frame {
-                terminal_width: f64::from(image_columns) * cell_width,
-                terminal_height: f64::from(image_rows) * cell_height,
-                width,
-                height,
-            });
+        let (width, height) = png_size(&png)?;
+        // The guest's first frames in a new mode are the previous picture
+        // stretched or a cleared screen. Keep the drawn frame until it has
+        // drawn again, and then show the newest.
+        if drawn_size.is_some_and(|drawn| drawn != (width, height)) {
+            settle_at.get_or_insert(Instant::now() + RESIZE_SETTLE);
         }
-        let elapsed = started.elapsed().as_secs_f64();
-        let frame = 1.0 / f64::from(fps);
-        if elapsed < frame {
-            std::thread::sleep(Duration::from_secs_f64(frame - elapsed));
+        if settle_at.is_none_or(|at| Instant::now() >= at) {
+            settle_at = None;
+            if redraw || last_png.as_deref() != Some(png.as_slice()) {
+                let fit = (f64::from(columns) * cell_width / f64::from(width))
+                    .min(f64::from(rows) * cell_height / f64::from(height));
+                let image_columns = ((f64::from(width) * fit / cell_width) as u32).max(1);
+                let image_rows = ((f64::from(height) * fit / cell_height) as u32).max(1);
+                let image_id = if previous_id == Some(IMAGE_IDS[1]) {
+                    IMAGE_IDS[0]
+                } else {
+                    IMAGE_IDS[1]
+                };
+                draw(image_id, previous_id, image_columns, image_rows, &png).map_err(|error| error.to_string())?;
+                previous_id = Some(image_id);
+                last_png = Some(png);
+                drawn_size = Some((width, height));
+                redraw = false;
+                input.set_frame(Frame {
+                    terminal_width: f64::from(image_columns) * cell_width,
+                    terminal_height: f64::from(image_rows) * cell_height,
+                    width,
+                    height,
+                });
+            }
         }
     }
     Ok(())
