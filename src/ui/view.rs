@@ -2185,7 +2185,7 @@ fn render_notice(
     reporting: bool,
     send: bool,
     palette: Palette,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let dismiss = machines.clone();
     let color: Hsla = match notice.tone {
         Tone::Done => rgb(palette.text).into(),
