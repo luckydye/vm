@@ -6,6 +6,7 @@ mod display;
 mod layout;
 mod machines;
 mod ports;
+mod report;
 mod settings;
 mod shell;
 mod shell_view;

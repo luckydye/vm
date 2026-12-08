@@ -50,11 +50,15 @@ pub struct Settings {
     /// The size of body text in pixels, one of [`TEXT_SIZES`]. Everything
     /// else in the window scales with it.
     pub text_size: u8,
+    /// Whether the error notice's button posts a report to
+    /// `VM_ERROR_REPORT_URL`. Reports always go to `errors.log` in the vm
+    /// home.
+    pub send_error_reports: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { mode: Mode::System, ui_font: None, terminal_font: None, text_size: 13 }
+        Self { mode: Mode::System, ui_font: None, terminal_font: None, text_size: 13, send_error_reports: true }
     }
 }
 

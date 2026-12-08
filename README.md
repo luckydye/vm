@@ -108,6 +108,30 @@ cp ~/bin/lg ~/.vm/seeds/bin/                                 # a host command, a
 
 Files dragged from the host onto a terminal or the screen in `vm ui` are uploaded to `/tmp/files` in the guest. A terminal gets their paths inserted at the prompt, shell-quoted; the screen puts them on the guest clipboard and pastes them into the focused program. Directories are not copied this way; mount them instead.
 
+### Error reports
+
+The **Send Error** button on an error notice in `vm ui` appends the report to `errors.log` in the vm home, one JSON line each:
+
+```json
+{"error": "VM herdr failed to boot: ...\n[ 0.000000] Booting Linux ...", "machine": "herdr", "version": "0.1.0", "os": "macos", "arch": "aarch64", "reported_at": 1765180800.0}
+```
+
+When `VM_ERROR_REPORT_URL` is set, the same report also goes there in the query string of a `POST`, as `error`, `machine`, `version`, `os`, `arch` and `reported_at`, with spaces as `+` and everything else percent-encoded, so a stock nginx access log already holds it; `VM_ERROR_REPORT_TOKEN`, when set, is sent as a bearer token. The **Send reports** switch under Settings turns that POST off; `errors.log` is written either way, so the whole report survives a failed send or a missing nginx:
+
+```nginx
+server {
+    listen 8080;
+    location = /errors { return 204; }
+}
+```
+
+```sh
+grep -a 'failed+to+boot' /var/log/nginx/access.log
+grep -a '"machine":"herdr"' ~/.vm/errors.log
+```
+
+nginx caps a request line at 8 KB (`large_client_header_buffers`); a report too long for that fails to send, while its line in `errors.log` is complete. To count reports for Prometheus, a collector in front of the log can expose a `vm_ui_error_reports_total` counter, with low-cardinality labels only.
+
 ### Private container registries
 
 Private container registries listed in `~/.vm/registries`, one host per line, can be pulled from in every VM without logging in there. Podman in the VM, which is also its `docker`, pulls them through a mirror on its loopback, which gets a short-lived token for each repository from the host, made with the credentials `docker login` or `podman login` saved on the host. The VM can pull but never push, and the credentials stay on the host:

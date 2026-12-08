@@ -38,6 +38,7 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
     searchable_list::SearchableVec,
     select::{Select, SelectEvent, SelectState},
+    switch::Switch,
     tooltip::Tooltip,
 };
 use gpui_kit_assets::IconName;
@@ -657,6 +658,8 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.palette;
+        let notice = self.machines.read(cx).notice.clone();
+        let reporting = self.machines.read(cx).reporting;
         div()
             .id("workspace")
             .key_context("Workspace")
@@ -699,7 +702,9 @@ impl Render for Workspace {
                         (None, false) => self.render_overview(cx),
                     }),
             )
-            .children(self.machines.read(cx).notice.as_ref().map(|notice| render_notice(notice, &self.machines, palette)))
+            .children(notice.map(|notice| {
+                render_notice(&notice, &self.machines, reporting, self.settings.send_error_reports, palette)
+            }))
     }
 }
 
@@ -1193,18 +1198,8 @@ impl Workspace {
     fn render_overview_card(&self, machine: &Machine, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let palette = self.palette;
         let name = machine.name.clone();
-        let hardware = &machine.vm.hardware;
         let folders = machine.folders();
         let preview = self.thumbnails.read(cx).frames.get(&machine.name).cloned();
-        // The guest's own shape, so its screen fits the preview instead of
-        // overflowing it when it is not 16:9.
-        let ratio = match &preview {
-            Some(frame) => {
-                let size = frame.size(0);
-                size.width.0 as f32 / size.height.0 as f32
-            }
-            None => hardware.width as f32 / hardware.height as f32,
-        };
         let specs = machine_specs(machine);
         div()
             .id(SharedString::from(format!("overview-{name}")))
@@ -1224,7 +1219,9 @@ impl Workspace {
                 div()
                     .relative()
                     .w_full()
-                    .aspect_ratio(ratio)
+                    // Every tile has the same shape, so the cards line up; the
+                    // guest's screen is cropped to fill it.
+                    .aspect_ratio(16. / 9.)
                     .overflow_hidden()
                     .border_b_1()
                     .border_color(rgb(palette.border))
@@ -1646,6 +1643,24 @@ impl Workspace {
                                 palette,
                             ),
                         ],
+                        palette,
+                    ))
+                    .child(settings_section(
+                        "Error reports",
+                        [settings_row(
+                            "Send reports",
+                            div().child(
+                                "The Send Error button always saves to errors.log in the vm home; this also posts to \
+                                 VM_ERROR_REPORT_URL.",
+                            ),
+                            Switch::new("send-error-reports")
+                                .small()
+                                .checked(settings.send_error_reports)
+                                .on_change(cx.listener(|this, checked, window, cx| {
+                                    this.change_settings(|settings| settings.send_error_reports = *checked, window, cx)
+                                })),
+                            palette,
+                        )],
                         palette,
                     ))
                     .child(
@@ -2164,12 +2179,24 @@ impl Focusable for Workspace {
     }
 }
 
-fn render_notice(notice: &Notice, machines: &Entity<Machines>, palette: Palette) -> impl IntoElement {
-    let machines = machines.clone();
+fn render_notice(
+    notice: &Notice,
+    machines: &Entity<Machines>,
+    reporting: bool,
+    send: bool,
+    palette: Palette,
+) -> impl IntoElement {
+    let dismiss = machines.clone();
     let color: Hsla = match notice.tone {
         Tone::Done => rgb(palette.text).into(),
         Tone::Error => rgb(palette.danger).into(),
     };
+    let report = (notice.tone == Tone::Error).then(|| {
+        let machines = machines.clone();
+        pill("report-error", "Send Error", reporting, Some(IconName::Send), palette).on_click(move |_, _, cx| {
+            machines.update(cx, |machines, cx| machines.report_notice(send, cx));
+        })
+    });
     div()
         .absolute()
         .bottom(px(24.))
@@ -2189,9 +2216,18 @@ fn render_notice(notice: &Notice, machines: &Entity<Machines>, palette: Palette)
                 .border_color(rgb(palette.border))
                 .cursor_pointer()
                 .text_color(color)
-                .child(div().flex_1().child(notice.text.clone()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(notice.text.clone())
+                        .children(report.map(|report| div().flex().justify_end().child(report))),
+                )
                 .child(Icon::new(IconName::Close).size(SMALL_ICON_SIZE).text_color(rgb(palette.muted)))
-                .on_click(move |_, _, cx| machines.update(cx, |machines, cx| machines.dismiss_notice(cx))),
+                .on_click(move |_, _, cx| dismiss.update(cx, |machines, cx| machines.dismiss_notice(cx))),
         )
 }
 

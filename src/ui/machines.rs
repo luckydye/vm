@@ -2,6 +2,7 @@
 //! listing at a time, and the actions on them. Actions run the vm CLI, like
 //! `vm serve` does, so they behave exactly like the commands.
 
+use super::report;
 use crate::{
     cli,
     node::{Node, NodeConfig, Status},
@@ -72,9 +73,12 @@ pub enum Tone {
     Error,
 }
 
+#[derive(Clone)]
 pub struct Notice {
     pub text: String,
     pub tone: Tone,
+    /// The machine the error is about, for its report.
+    pub machine: Option<String>,
 }
 
 /// The size presets of a new machine.
@@ -116,6 +120,8 @@ pub struct Machines {
     pub errors: Vec<String>,
     /// Machines with an action under way, and `""` while one is created.
     pub pending: BTreeSet<String>,
+    /// Whether an error report is on its way out.
+    pub reporting: bool,
     pub notice: Option<Notice>,
     _poll: Task<()>,
 }
@@ -136,6 +142,7 @@ impl Machines {
             loaded: false,
             errors: Vec::new(),
             pending: BTreeSet::new(),
+            reporting: false,
             notice: None,
             _poll: cx.spawn(async move |this, cx| poll(this, cx).await),
         }
@@ -203,7 +210,7 @@ impl Machines {
     }
 
     pub fn fail(&mut self, text: String, cx: &mut Context<Self>) {
-        self.notice = Some(Notice { text, tone: Tone::Error });
+        self.notice = Some(Notice { text, tone: Tone::Error, machine: None });
         cx.notify();
     }
 
@@ -220,7 +227,7 @@ impl Machines {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         NodeConfig::save(config, original)?;
-        self.notice = Some(Notice { text: format!("Saved host {}", config.name), tone: Tone::Done });
+        self.notice = Some(Notice { text: format!("Saved host {}", config.name), tone: Tone::Done, machine: None });
         self.refresh(cx);
         Ok(())
     }
@@ -228,7 +235,7 @@ impl Machines {
     /// Removes a host and its token from `~/.vm/nodes`.
     pub fn remove_host(&mut self, name: &str, cx: &mut Context<Self>) -> Result<(), String> {
         NodeConfig::remove(name)?;
-        self.notice = Some(Notice { text: format!("Removed host {name}"), tone: Tone::Done });
+        self.notice = Some(Notice { text: format!("Removed host {name}"), tone: Tone::Done, machine: None });
         self.refresh(cx);
         Ok(())
     }
@@ -255,6 +262,7 @@ impl Machines {
     /// `{}` in `done` is replaced by what the command printed.
     fn act(&mut self, key: &str, args: Vec<String>, done: String, cx: &mut Context<Self>) {
         let key = key.to_owned();
+        let machine = (!key.is_empty()).then(|| key.clone());
         self.pending.insert(key.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
@@ -263,13 +271,72 @@ impl Machines {
             this.update(cx, |this, cx| {
                 this.pending.remove(&key);
                 this.notice = Some(match result {
-                    Ok(output) => Notice { text: done.replace("{}", output.trim()), tone: Tone::Done },
-                    Err(error) => Notice { text: error, tone: Tone::Error },
+                    Ok(output) => Notice {
+                        text: done.replace("{}", output.trim()),
+                        tone: Tone::Done,
+                        machine: None,
+                    },
+                    Err(error) => Notice { text: error, tone: Tone::Error, machine },
                 });
                 this.apply(listing);
                 cx.notify();
             })
             .expect("the machines outlive their actions");
+        })
+        .detach();
+    }
+
+    /// Files the shown error to `errors.log`, and to the reporter the
+    /// environment names when `send` is set.
+    pub fn report_notice(&mut self, send: bool, cx: &mut Context<Self>) {
+        if self.reporting {
+            return;
+        }
+        let Some(notice) = self.notice.as_ref().filter(|notice| notice.tone == Tone::Error) else {
+            return;
+        };
+        let error = notice.text.clone();
+        let machine = notice.machine.clone();
+        let shown = error.clone();
+        let about = machine.clone();
+        self.reporting = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { report::record(&error, machine.as_deref(), send) }).await;
+            this.update(cx, |this, cx| {
+                this.reporting = false;
+                this.notice = Some(match result {
+                    Ok(filed) => {
+                        let path = home_relative(&filed.path);
+                        match filed.delivery {
+                            report::Delivery::Local => Notice {
+                                text: format!("Saved the error report to {path}"),
+                                tone: Tone::Done,
+                                machine: None,
+                            },
+                            report::Delivery::Sent => Notice {
+                                text: "Saved and sent the error report".to_owned(),
+                                tone: Tone::Done,
+                                machine: None,
+                            },
+                            report::Delivery::Failed(failure) => Notice {
+                                text: format!(
+                                    "Saved the error report to {path}, but sending it failed: {failure}\n\n{shown}"
+                                ),
+                                tone: Tone::Error,
+                                machine: about,
+                            },
+                        }
+                    }
+                    Err(failure) => Notice {
+                        text: format!("Could not save the error report: {failure}\n\n{shown}"),
+                        tone: Tone::Error,
+                        machine: about,
+                    },
+                });
+                cx.notify();
+            })
+            .expect("the machines outlive their reports");
         })
         .detach();
     }
