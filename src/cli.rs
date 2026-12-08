@@ -5,7 +5,7 @@ use crate::{
     keymap,
     machine::MAX_SHARES,
     node::{Status, Target, Wire},
-    protocol::{self, Codec, Frame, InputEvent, Request, Session, kind},
+    protocol::{self, Codec, Frame, InputEvent, Request, Session, kind, screen_handoff},
     store::{self, Grant},
     suspend,
     virtio::input::keys::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, KEY_LEFTSHIFT},
@@ -17,6 +17,7 @@ use std::{
     env,
     fs::{self, File},
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
+    mem,
     net::TcpListener,
     os::{
         fd::{AsRawFd, FromRawFd, RawFd},
@@ -1454,6 +1455,83 @@ fn install_ssh_keys(target: &Target) {
     }
 }
 
+/// How many frames a second `vm screen` asks for.
+const SCREEN_FPS: u32 = 30;
+
+/// Where the terminal's keys and size changes go while a session shows the
+/// guest's screen in place of its output, see [`screen_handoff`].
+struct Viewer {
+    keys: mpsc::Sender<Vec<u8>>,
+    resized: mpsc::Sender<()>,
+}
+
+/// The keys of a [`Viewer`], as the screen reads them from a terminal.
+struct ViewerKeys {
+    receiver: mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl Read for ViewerKeys {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.pending.is_empty() {
+            match self.receiver.recv() {
+                Ok(keys) => self.pending = keys,
+                // The session took the terminal back.
+                Err(_) => return Ok(0),
+            }
+        }
+        let count = buffer.len().min(self.pending.len());
+        buffer[..count].copy_from_slice(&self.pending[..count]);
+        self.pending.drain(..count);
+        Ok(count)
+    }
+}
+
+/// A clipboard link shared by the screens a session shows, so each does not
+/// open another connection.
+type SharedPaste = Arc<Mutex<Box<dyn FnMut(clipboard::Content) -> io::Result<()> + Send>>>;
+
+/// Shows `target`'s screen for the guest's `vm screen`, which waits for it.
+fn show_guest_screen(target: &Target, writer: &Mutex<Wire>, viewer: &Mutex<Option<Viewer>>, link: &mut Option<SharedPaste>) {
+    let tell = |bytes: &[u8]| {
+        let _ = protocol::write_frame(&mut *writer.lock().unwrap(), &Frame::new(0, kind::DATA, bytes.to_vec()));
+    };
+    tell(screen_handoff::SHOWN);
+    let mut show = || -> io::Result<()> {
+        let paste = match link {
+            Some(paste) => paste.clone(),
+            None => {
+                let paste: SharedPaste = Arc::new(Mutex::new(Box::new(clipboard_link(target).map_err(io::Error::other)?)));
+                link.insert(paste).clone()
+            }
+        };
+        let (keys, receiver) = mpsc::channel();
+        let (resized, window_changes) = mpsc::channel();
+        *viewer.lock().unwrap() = Some(Viewer { keys, resized });
+        let keys = ViewerKeys { receiver, pending: Vec::new() };
+        let result = view_screen(target, SCREEN_FPS, keys, window_changes, move || {
+            (paste.lock().unwrap())(paste_content())
+        });
+        *viewer.lock().unwrap() = None;
+        result
+    };
+    let result = show();
+    // The screen gives the terminal back as it found it, which was raw.
+    let _ = terminal::enable_raw_mode();
+    if let Err(error) = result {
+        eprint!("vm: VM {}: {error}\r\n", target.qualified_name());
+    }
+    tell(screen_handoff::DONE);
+}
+
+/// How many bytes at the end of `data` could start a [`screen_handoff::REQUEST`].
+fn partial_request(data: &[u8]) -> usize {
+    (1..screen_handoff::REQUEST.len())
+        .rev()
+        .find(|&length| data.ends_with(&screen_handoff::REQUEST[..length]))
+        .unwrap_or(0)
+}
+
 /// Streams stdin/stdout through a guest session and returns its exit code.
 fn run_session(target: &Target, session: Session, raw: bool, forward_stdin: bool) -> i32 {
     let control = node::request(target, &Request::Open { session }).unwrap_or_else(|error| fail(error));
@@ -1474,13 +1552,17 @@ fn run_session(target: &Target, session: Session, raw: bool, forward_stdin: bool
     }
     // Stdin and resize frames come from different threads; whole frames only.
     let writer = Arc::new(Mutex::new(writer));
+    let viewer = Arc::new(Mutex::new(None::<Viewer>));
     if forward_stdin {
-        let writer = writer.clone();
-        thread::spawn(move || pump_stdin(&writer, raw));
+        let (writer, viewer) = (writer.clone(), viewer.clone());
+        thread::spawn(move || pump_stdin(&writer, raw, &viewer));
     }
     if raw {
-        forward_resizes(writer);
+        forward_resizes(writer.clone(), viewer.clone());
     }
+    // Output that may be the start of a screen request, held for the next frame.
+    let mut pending = Vec::new();
+    let mut link = None;
 
     let mut stdout = io::stdout();
     let mut stderr = io::stderr();
@@ -1497,6 +1579,20 @@ fn run_session(target: &Target, session: Session, raw: bool, forward_stdin: bool
             }
         };
         match frame.kind {
+            // Only a terminal can show the guest's screen.
+            kind::DATA if raw => {
+                let mut data = mem::take(&mut pending);
+                data.extend_from_slice(&frame.payload);
+                while let Some(at) = data.windows(screen_handoff::REQUEST.len()).position(|window| window == screen_handoff::REQUEST) {
+                    let _ = stdout.write_all(&data[..at]);
+                    let _ = stdout.flush();
+                    show_guest_screen(target, &writer, &viewer, &mut link);
+                    data.drain(..at + screen_handoff::REQUEST.len());
+                }
+                pending = data.split_off(data.len() - partial_request(&data));
+                let _ = stdout.write_all(&data);
+                let _ = stdout.flush();
+            }
             kind::DATA => {
                 let _ = stdout.write_all(&frame.payload);
                 let _ = stdout.flush();
@@ -1527,7 +1623,8 @@ pub(crate) const PASTE_KEYS: [&[u8]; 3] = [b"\x16", b"\x1b[118;5u", b"\x1b[27;5;
 
 /// With `paste`, Ctrl+V first puts the host clipboard into the guest clipboard,
 /// so programs like Claude Code can paste images. The terminal pastes text itself.
-fn pump_stdin(writer: &Mutex<Wire>, paste: bool) {
+/// Keys go to the guest's screen instead while the session shows it.
+fn pump_stdin(writer: &Mutex<Wire>, paste: bool, viewer: &Mutex<Option<Viewer>>) {
     let mut stdin = io::stdin();
     let mut buffer = vec![0; 64 * 1024];
     loop {
@@ -1535,6 +1632,13 @@ fn pump_stdin(writer: &Mutex<Wire>, paste: bool) {
             Ok(0) | Err(_) => Frame::new(0, kind::EOF, Vec::new()),
             Ok(n) => Frame::new(0, kind::DATA, buffer[..n].to_vec()),
         };
+        if frame.kind == kind::DATA
+            && let Some(viewer) = viewer.lock().unwrap().as_ref()
+        {
+            // The screen reads until the session takes its keys away.
+            let _ = viewer.keys.send(frame.payload);
+            continue;
+        }
         let eof = frame.kind == kind::EOF;
         let mut writer = writer.lock().unwrap();
         if paste
@@ -1594,9 +1698,13 @@ pub(crate) fn clipboard_link(
     })
 }
 
-/// Sends the terminal size to the guest pty whenever the window changes.
-fn forward_resizes(writer: Arc<Mutex<Wire>>) {
+/// Sends the terminal size to the guest pty whenever the window changes, and
+/// to the guest's screen while the session shows it.
+fn forward_resizes(writer: Arc<Mutex<Wire>>, viewer: Arc<Mutex<Option<Viewer>>>) {
     screen::on_window_change(move || {
+        if let Some(viewer) = viewer.lock().unwrap().as_ref() {
+            let _ = viewer.resized.send(());
+        }
         let Ok(window) = terminal::window_size() else {
             return;
         };
@@ -1649,31 +1757,50 @@ fn screen_command(args: &[String]) {
         _ => (name_from_stdin(), args),
     };
     let fps = match options {
-        [] => 30,
+        [] => SCREEN_FPS,
         [flag, value] if flag == "--fps" => parse(Some(value), "--fps"),
         _ => usage_error("screen"),
     };
 
     let target = resolve(&name);
-    let frames = node::request(
-        &target,
-        &Request::Stream {
-            fps,
-            codec: Codec::Rgb,
-            audio: false,
-        },
-    )
-    .unwrap_or_else(|error| fail(error));
-    let input = node::request(&target, &Request::InputStream).unwrap_or_else(|error| fail(error));
+    // The terminal, even when stdin is a pipe that carried the VM name.
+    let keys = File::open("/dev/tty").unwrap_or_else(|error| fail(format!("failed to open /dev/tty: {error}")));
+    let (changed, window_changes) = mpsc::channel();
+    screen::on_window_change(move || {
+        let _ = changed.send(());
+    });
+    let mut paste = clipboard_link(&target).unwrap_or_else(|error| fail(error));
+    let paste = move || paste(paste_content());
+    match view_screen(&target, fps, keys, window_changes, paste) {
+        Ok(()) => std::process::exit(0),
+        Err(error) => fail(format!("VM {}: {error}", target.qualified_name())),
+    }
+}
+
+/// Shows `target`'s screen in this terminal until Ctrl+], as [`screen::run`].
+fn view_screen(
+    target: &Target,
+    fps: u32,
+    keys: impl Read + Send + 'static,
+    window_changes: mpsc::Receiver<()>,
+    paste: impl FnMut() -> io::Result<()> + Send + 'static,
+) -> io::Result<()> {
+    let stream = Request::Stream {
+        fps,
+        codec: Codec::Rgb,
+        audio: false,
+    };
+    let frames = node::request(target, &stream).map_err(io::Error::other)?;
+    let input = node::request(target, &Request::InputStream).map_err(io::Error::other)?;
     let resize = |width, height| {
-        node::request(&target, &Request::Resize { width, height })
+        node::request(target, &Request::Resize { width, height })
             .map(drop)
             .map_err(io::Error::other)
     };
-    let mut paste = clipboard_link(&target).unwrap_or_else(|error| fail(error));
-    let paste = move || paste(paste_content());
-    let error = screen::run(frames.reader, input.writer, paste, resize).unwrap_err();
-    fail(format!("VM {}: {error}", target.qualified_name()))
+    let result = screen::run(frames.reader, input.writer, paste, resize, keys, window_changes);
+    // Ends the stream, whose reader would otherwise wait for the next frame.
+    let _ = frames.writer.shutdown(std::net::Shutdown::Both);
+    result
 }
 
 fn stream(args: &[String]) {

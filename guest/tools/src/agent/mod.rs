@@ -1,7 +1,6 @@
 //! The guest agent: serves shells, commands and TCP tunnels to the host, and
 //! relays the host's registries and object store to the guest's loopback.
 mod http;
-mod pointer;
 mod registry;
 mod setup;
 mod store;
@@ -9,7 +8,7 @@ mod streams;
 mod telemetry;
 
 use crate::{
-    Account, Link, account,
+    Account, Link, account, pointer,
     protocol::{self, Frame, RegistryToken, RegistryTokenRequest, kind},
 };
 use std::{

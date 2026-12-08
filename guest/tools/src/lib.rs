@@ -3,6 +3,7 @@ pub mod agent;
 pub mod clipboard;
 pub mod cursor;
 pub mod input;
+pub mod pointer;
 pub mod vm;
 
 use std::{
@@ -17,6 +18,14 @@ use std::{
 pub mod protocol {
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
+
+    /// How `vm screen` hands the screen to the host's `vm run`; a copy of the
+    /// host's `protocol::screen_handoff`, which explains it.
+    pub mod screen_handoff {
+        pub const REQUEST: &[u8] = b"\x1b_vm-screen\x1b\\";
+        pub const SHOWN: &[u8] = b"\x1b_vm-screen;shown\x1b\\";
+        pub const DONE: &[u8] = b"\x1b_vm-screen;done\x1b\\";
+    }
 
     pub mod kind {
         pub const OPEN: u8 = 1;

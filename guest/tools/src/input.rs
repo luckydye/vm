@@ -1,24 +1,24 @@
 //! Sends the terminal's keyboard and mouse to the guest's Wayland compositor.
 //!
 //! [`crate::vm`] draws the guest's own screen; this is the other half. Keys
-//! go through wtype's virtual keyboard, buttons and the wheel through
-//! wlrctl's virtual pointer, and the pointer moves absolutely through
-//! Hyprland's socket.
-use crate::poll_fd;
+//! go through wtype's virtual keyboard, and the pointer, its buttons and the
+//! wheel through a [`Pointer`] of its own.
+use crate::{poll_fd, pointer::Pointer};
 use std::{
     collections::BTreeMap,
-    env,
-    io::{self, Read, Write},
-    os::unix::net::UnixStream,
-    path::{Path, PathBuf},
+    io::{self, Read},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
 };
+
+/// Evdev button codes, from linux/input-event-codes.h.
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 
 /// The last frame: where the image is in terminal pixels, and its pixel size.
 #[derive(Clone, Copy)]
@@ -57,6 +57,7 @@ impl Input {
 
 fn read(environment: BTreeMap<String, String>, frame: Arc<Mutex<Option<Frame>>>, quit: Arc<AtomicBool>) {
     let mut stdin = io::stdin();
+    let mut pointer = Pointer::new(unsafe { libc::getuid() });
     let mut buffer = Vec::new();
     let mut bytes = [0u8; 4096];
     loop {
@@ -70,7 +71,7 @@ fn read(environment: BTreeMap<String, String>, frame: Arc<Mutex<Option<Frame>>>,
             Err(_) => return,
         };
         buffer.extend_from_slice(&bytes[..count]);
-        if !consume(&mut buffer, &environment, &frame, &quit) {
+        if !consume(&mut buffer, &environment, &frame, &mut pointer, &quit) {
             return;
         }
     }
@@ -82,6 +83,7 @@ fn consume(
     buffer: &mut Vec<u8>,
     environment: &BTreeMap<String, String>,
     frame: &Mutex<Option<Frame>>,
+    pointer: &mut Pointer,
     quit: &AtomicBool,
 ) -> bool {
     while !buffer.is_empty() {
@@ -111,7 +113,7 @@ fn consume(
                         let parameters = buffer[2..end].to_vec();
                         let final_byte = buffer[end];
                         buffer.drain(..=end);
-                        csi(&parameters, final_byte, environment, frame);
+                        csi(&parameters, final_byte, environment, frame, pointer);
                     }
                     b'O' => {
                         if buffer.len() < 3 {
@@ -219,11 +221,12 @@ fn csi(
     final_byte: u8,
     environment: &BTreeMap<String, String>,
     frame: &Mutex<Option<Frame>>,
+    pointer: &mut Pointer,
 ) {
     let parameters = std::str::from_utf8(parameters).unwrap_or("");
     if final_byte == b'M' || final_byte == b'm' {
         if let Some(parameters) = parameters.strip_prefix('<') {
-            mouse(parameters, final_byte == b'M', environment, frame);
+            mouse(parameters, final_byte == b'M', frame, pointer);
         }
         return;
     }
@@ -288,12 +291,8 @@ fn modified_key(environment: &BTreeMap<String, String>, name: &str, modifiers: u
     }
 }
 
-fn mouse(
-    parameters: &str,
-    press: bool,
-    environment: &BTreeMap<String, String>,
-    frame: &Mutex<Option<Frame>>,
-) {
+/// `CSI < button ; x ; y M|m` in terminal pixels: `M` presses, `m` releases.
+fn mouse(parameters: &str, press: bool, frame: &Mutex<Option<Frame>>, pointer: &mut Pointer) {
     let mut parts = parameters.split(';');
     let (Some(button), Some(x), Some(y)) = (
         parts.next().and_then(|part| part.parse::<u32>().ok()),
@@ -306,66 +305,36 @@ fn mouse(
     let Some(frame) = frame else {
         return;
     };
+    // Pixel coordinates are 1-based and relative to the top left, where the frame is.
     let x = x - 1.0;
     let y = y - 1.0;
     if x < 0.0 || y < 0.0 || x >= frame.terminal_width || y >= frame.terminal_height {
         return;
     }
-    let x = (x / frame.terminal_width * f64::from(frame.width)) as i32;
-    let y = (y / frame.terminal_height * f64::from(frame.height)) as i32;
-    move_cursor(environment, x, y);
+    let x = (x / frame.terminal_width * f64::from(frame.width)) as u32;
+    let y = (y / frame.terminal_height * f64::from(frame.height)) as u32;
+    pointer.move_to(x, y, frame.width, frame.height);
     if button & 64 != 0 {
-        let (dx, dy) = match button & 3 {
-            0 => (0, -1),
-            1 => (0, 1),
-            2 => (-1, 0),
-            _ => (1, 0),
+        let (horizontal, steps) = match button & 3 {
+            0 => (false, -1),
+            1 => (false, 1),
+            2 => (true, -1),
+            _ => (true, 1),
         };
-        scroll(environment, dx, dy);
-    } else if press && button & 32 == 0 {
-        let name = match button & 3 {
-            0 => "left",
-            1 => "middle",
-            2 => "right",
-            _ => return,
-        };
-        click(environment, name);
-    }
-}
-
-fn move_cursor(environment: &BTreeMap<String, String>, x: i32, y: i32) {
-    let Some(path) = hyprland_socket(environment) else {
+        pointer.wheel(horizontal, steps);
         return;
+    }
+    // Motion, with or without a button held, only moves.
+    if button & 32 != 0 {
+        return;
+    }
+    let button = match button & 3 {
+        0 => BTN_LEFT,
+        1 => BTN_MIDDLE,
+        2 => BTN_RIGHT,
+        _ => return,
     };
-    let Ok(mut socket) = UnixStream::connect(path) else {
-        return;
-    };
-    let _ = socket.set_read_timeout(Some(Duration::from_millis(250)));
-    if socket
-        .write_all(format!("dispatch movecursor {x} {y}").as_bytes())
-        .is_err()
-    {
-        return;
-    }
-    let mut reply = [0u8; 256];
-    let _ = socket.read(&mut reply);
-}
-
-fn hyprland_socket(environment: &BTreeMap<String, String>) -> Option<PathBuf> {
-    let runtime = Path::new(environment.get("XDG_RUNTIME_DIR")?);
-    if let Ok(signature) = env::var("HYPRLAND_INSTANCE_SIGNATURE") {
-        let path = runtime.join("hypr").join(signature).join(".socket.sock");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    for entry in std::fs::read_dir(runtime.join("hypr")).ok()?.flatten() {
-        let path = entry.path().join(".socket.sock");
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    None
+    pointer.button(button, press);
 }
 
 fn type_text(environment: &BTreeMap<String, String>, text: &str) {
@@ -392,16 +361,6 @@ fn modified(environment: &BTreeMap<String, String>, modifiers: &[&str], name: &s
     }
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     run(environment, "wtype", &arguments);
-}
-
-fn click(environment: &BTreeMap<String, String>, button: &str) {
-    run(environment, "wlrctl", &["pointer", "click", button]);
-}
-
-fn scroll(environment: &BTreeMap<String, String>, dx: i32, dy: i32) {
-    let dx = dx.to_string();
-    let dy = dy.to_string();
-    run(environment, "wlrctl", &["pointer", "scroll", &dx, &dy]);
 }
 
 fn run(environment: &BTreeMap<String, String>, program: &str, arguments: &[&str]) {

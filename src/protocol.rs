@@ -70,6 +70,19 @@ pub mod kind {
     pub const PAN: u8 = 20;
 }
 
+/// How the guest's `vm screen` hands its screen to the host's `vm run`, which
+/// draws it into the terminal far faster than the guest can: frames reach a
+/// terminal on the host as files, not as images through the session. The
+/// guest prints [`REQUEST`](screen_handoff::REQUEST), which terminals ignore;
+/// `vm run` answers with [`SHOWN`](screen_handoff::SHOWN) on the guest's
+/// input, shows the screen until Ctrl+], and then sends
+/// [`DONE`](screen_handoff::DONE). The guest tools have a copy of these.
+pub mod screen_handoff {
+    pub const REQUEST: &[u8] = b"\x1b_vm-screen\x1b\\";
+    pub const SHOWN: &[u8] = b"\x1b_vm-screen;shown\x1b\\";
+    pub const DONE: &[u8] = b"\x1b_vm-screen;done\x1b\\";
+}
+
 /// The kinds of messages in an H.264 [`Request::Stream`].
 pub mod stream_kind {
     pub const VIDEO: u8 = 0;

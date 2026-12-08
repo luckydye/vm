@@ -59,45 +59,58 @@ struct Frame {
 enum Event {
     Frame(Frame),
     Resized,
+    /// The user pressed Ctrl+].
+    Quit,
     Closed,
 }
 
-/// Shows frames from `frames` until the user quits with Ctrl+] or the VM
-/// stops; keyboard and mouse input goes to `input` as JSON lines, Ctrl+V
-/// first calls `paste`, and `resize` asks for a display of the given size
-/// whenever the terminal changes.
+/// Shows frames from `frames` until the user quits with Ctrl+], returning
+/// `Ok`, or the VM stops. Keyboard and mouse input read from `keys` goes to
+/// `input` as JSON lines, Ctrl+V first calls `paste`, and `resize` asks for a
+/// display of the given size at the start and after each of `window_changes`.
+/// The caller ends `frames` afterwards, whose reader waits for the next frame.
 pub fn run(
     mut frames: impl Read + Send + 'static,
     mut input: impl Write + Send + 'static,
     mut paste: impl FnMut() -> io::Result<()> + Send + 'static,
     resize: impl FnMut(u32, u32) -> io::Result<()>,
+    mut keys: impl Read + Send + 'static,
+    window_changes: Receiver<()>,
 ) -> io::Result<()> {
     enter()?;
     let geometry = Arc::new(Mutex::new(None::<Geometry>));
     let (events, receiver) = channel();
 
+    // Each thread ends once the viewer stopped listening.
     let frame_events = events.clone();
     thread::spawn(move || {
         loop {
-            match read_frame(&mut frames) {
-                Ok(frame) => frame_events.send(Event::Frame(frame)).unwrap(),
-                Err(_) => break frame_events.send(Event::Closed).unwrap(),
+            let event = match read_frame(&mut frames) {
+                Ok(frame) => Event::Frame(frame),
+                Err(_) => Event::Closed,
+            };
+            let closed = matches!(event, Event::Closed);
+            if frame_events.send(event).is_err() || closed {
+                return;
             }
         }
     });
 
     let resize_events = events.clone();
-    on_window_change(move || {
-        let _ = resize_events.send(Event::Resized);
+    thread::spawn(move || {
+        for () in window_changes {
+            if resize_events.send(Event::Resized).is_err() {
+                return;
+            }
+        }
     });
 
     let input_geometry = geometry.clone();
+    let quit_events = events;
     thread::spawn(move || {
-        forward_input(&mut input, &mut paste, &input_geometry);
-        leave();
-        std::process::exit(0);
+        forward_input(&mut input, &mut paste, &input_geometry, &mut keys);
+        let _ = quit_events.send(Event::Quit);
     });
-    drop(events);
 
     let result = show(&receiver, &geometry, resize);
     leave();
@@ -131,6 +144,7 @@ fn show(
             match event {
                 Event::Frame(frame) => last = Some(frame),
                 Event::Resized => resized = true,
+                Event::Quit => return Ok(()),
                 Event::Closed => return Err(io::Error::other("the VM stopped")),
             }
         }
@@ -315,16 +329,19 @@ fn parse(buffer: &mut Vec<u8>) -> Vec<Sequence> {
 /// Reads keyboard and mouse input until Ctrl+], then releases held keys.
 /// Held keys are also released when the terminal loses focus, since their
 /// releases then go elsewhere and would leave them stuck in the guest.
-fn forward_input(input: &mut impl Write, paste: &mut impl FnMut() -> io::Result<()>, geometry: &Mutex<Option<Geometry>>) {
+fn forward_input(
+    input: &mut impl Write,
+    paste: &mut impl FnMut() -> io::Result<()>,
+    geometry: &Mutex<Option<Geometry>>,
+    keys: &mut impl Read,
+) {
     let mut held = BTreeSet::new();
     // Whether the guest's Caps Lock is on, to keep its Shift in step.
     let mut caps = false;
     let mut buffer = Vec::new();
     let mut bytes = [0u8; 4096];
-    // The terminal, even when stdin is a pipe that carried the VM name.
-    let mut tty = File::open("/dev/tty").unwrap_or_else(|error| panic!("failed to open /dev/tty: {error}"));
 
-    'reading: while let Ok(count @ 1..) = tty.read(&mut bytes) {
+    'reading: while let Ok(count @ 1..) = keys.read(&mut bytes) {
         buffer.extend_from_slice(&bytes[..count]);
         for sequence in parse(&mut buffer) {
             if sequence.params.is_empty() && sequence.final_byte == b'O' {

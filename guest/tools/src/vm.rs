@@ -2,12 +2,16 @@
 //!
 //! The host's `vm` drives VMs from the machine it runs on. This is the guest's
 //! copy, so it needs no VM name: it always means the VM it runs in.
-use crate::input::{self, Frame};
+use crate::{
+    input::{self, Frame},
+    protocol::screen_handoff,
+};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Write},
-    os::fd::AsRawFd,
+    io::{self, Read, Write},
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -23,6 +27,10 @@ const PAYLOAD: usize = 4096;
 const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 /// How often the viewer checks for Ctrl+] while no frame arrives.
 const QUIT_CHECK: Duration = Duration::from_millis(100);
+/// How long the host's `vm run` has to answer a screen handoff.
+const HANDOFF_TIMEOUT: Duration = Duration::from_millis(500);
+/// How long the terminal keeps a size before the display takes it.
+const RESIZE_DELAY: Duration = Duration::from_millis(300);
 
 pub fn run(arguments: Vec<String>) -> i32 {
     let mut arguments = arguments.into_iter();
@@ -236,6 +244,16 @@ fn screen(args: &[String]) -> Result<(), String> {
         None
     };
 
+    // Through the host's `vm run`, the host shows the screen, far faster than
+    // images of it pushed through the session. Elsewhere this draws it.
+    if let Some(termios) = original {
+        let handed_off = hand_off();
+        if !matches!(handed_off, Ok(false)) {
+            unsafe { libc::tcsetattr(stdin.as_raw_fd(), libc::TCSADRAIN, &termios) };
+            return handed_off.map(drop);
+        }
+    }
+
     let mut stdout = io::stdout();
     let _ = stdout.write_all(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h");
     let _ = stdout.flush();
@@ -251,6 +269,48 @@ fn screen(args: &[String]) -> Result<(), String> {
         }
     }
     result
+}
+
+/// Asks the host's `vm run` to show the screen, see [`screen_handoff`].
+/// Returns whether it did, and then once the user left it; without a
+/// `vm run` on the other end of the terminal nothing answers.
+fn hand_off() -> Result<bool, String> {
+    let mut stdout = io::stdout();
+    stdout
+        .write_all(screen_handoff::REQUEST)
+        .and_then(|()| stdout.flush())
+        .map_err(|error| error.to_string())?;
+    let mut received = Vec::new();
+    if !receive(&mut received, screen_handoff::SHOWN, Some(Instant::now() + HANDOFF_TIMEOUT))? {
+        return Ok(false);
+    }
+    receive(&mut received, screen_handoff::DONE, None)?;
+    Ok(true)
+}
+
+/// Reads the terminal until `sequence` arrived, dropping what came before
+/// it, or until `deadline` passed, returning false.
+fn receive(received: &mut Vec<u8>, sequence: &[u8], deadline: Option<Instant>) -> Result<bool, String> {
+    loop {
+        if let Some(at) = received.windows(sequence.len()).position(|window| window == sequence) {
+            received.drain(..at + sequence.len());
+            return Ok(true);
+        }
+        let timeout = match deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()).as_millis() as i32,
+            None => -1,
+        };
+        if crate::poll_fd(0, libc::POLLIN, timeout).map_err(|error| error.to_string())? == 0 {
+            return Ok(false);
+        }
+        let mut chunk = [0u8; 4096];
+        let count = unsafe { libc::read(0, chunk.as_mut_ptr().cast(), chunk.len()) };
+        match count {
+            ..0 => return Err(io::Error::last_os_error().to_string()),
+            0 => return Err("the terminal closed".into()),
+            count => received.extend_from_slice(&chunk[..count as usize]),
+        }
+    }
 }
 
 /// Captures on a thread of its own, so grim takes the next frame while the
@@ -272,32 +332,40 @@ fn stream(environment: &BTreeMap<String, String>, fps: u32, input: &input::Input
                 thread::sleep(interval.saturating_sub(started.elapsed()));
             }
         });
-        show(frames, input)
+        show(frames, input, &Display::open(environment)?)
     })
 }
 
 /// Draws the frames of [`stream`] until the user quits.
-fn show(frames: mpsc::Receiver<Result<Vec<u8>, String>>, input: &input::Input) -> Result<(), String> {
+fn show(frames: mpsc::Receiver<Result<Vec<u8>, String>>, input: &input::Input, display: &Display) -> Result<(), String> {
     let mut previous_id: Option<u32> = None;
     let mut last_png: Option<Vec<u8>> = None;
     let mut drawn_size: Option<(u32, u32)> = None;
     let mut settle_at: Option<Instant> = None;
     let mut last_size: Option<(u16, u16, f64, f64)> = None;
     let mut redraw = false;
+    // The display takes the terminal's shape at once, and again once a resize
+    // of the terminal stopped, so dragging it does not modeset on every step.
+    let mut fit_at = Some(Instant::now());
     while !input.quit() {
-        let png = match frames.recv_timeout(QUIT_CHECK) {
-            Ok(png) => png?,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the capture thread sends why it stopped"),
-        };
         let size = terminal_size().map_err(|error| error.to_string())?;
         if last_size.is_some() && last_size != Some(size) {
             // The placement keeps its cells, so drawing again fits the frame to
             // the new terminal without clearing the one that is up.
             redraw = true;
+            fit_at = Some(Instant::now() + RESIZE_DELAY);
         }
         last_size = Some(size);
         let (columns, rows, cell_width, cell_height) = size;
+        if fit_at.is_some_and(|at| Instant::now() >= at) {
+            fit_at = None;
+            display.fit(f64::from(columns) * cell_width, f64::from(rows) * cell_height)?;
+        }
+        let png = match frames.recv_timeout(QUIT_CHECK) {
+            Ok(png) => png?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => unreachable!("the capture thread sends why it stopped"),
+        };
 
         let (width, height) = png_size(&png)?;
         // The guest's first frames in a new mode are the previous picture
@@ -333,6 +401,79 @@ fn show(frames: mpsc::Receiver<Result<Vec<u8>, String>>, input: &input::Input) -
         }
     }
     Ok(())
+}
+
+/// The guest's display, which `vm screen` shapes like the terminal showing it,
+/// as `vm ui` and the host's `vm screen` do with their windows.
+struct Display {
+    socket: PathBuf,
+    name: String,
+    refresh: f64,
+    /// The pixel count the display keeps whatever its shape, the one it had
+    /// when the viewer started.
+    pixels: f64,
+}
+
+impl Display {
+    fn open(environment: &BTreeMap<String, String>) -> Result<Self, String> {
+        let socket = hyprland_socket(environment)?;
+        let monitors: serde_json::Value = serde_json::from_str(&hyprland(&socket, "j/monitors")?)
+            .map_err(|error| format!("Hyprland listed its monitors as invalid JSON: {error}"))?;
+        let monitor = monitors.get(0).ok_or("Hyprland has no monitor")?;
+        let field = |name: &str| monitor[name].as_f64().ok_or_else(|| format!("Hyprland's monitor has no {name}"));
+        Ok(Self {
+            name: monitor["name"].as_str().ok_or("Hyprland's monitor has no name")?.to_owned(),
+            refresh: field("refreshRate")?,
+            pixels: field("width")? * field("height")?,
+            socket,
+        })
+    }
+
+    /// Takes the shape of a terminal of `width` by `height` pixels. Both sides
+    /// are even, since the host encodes chroma in 2x2 blocks.
+    fn fit(&self, width: f64, height: f64) -> Result<(), String> {
+        let scale = (self.pixels / (width * height)).sqrt();
+        let side = |value: f64| ((value * scale) as u32).max(2) & !1;
+        let command = format!(
+            "keyword monitor {},{}x{}@{},0x0,1",
+            self.name,
+            side(width),
+            side(height),
+            self.refresh
+        );
+        match hyprland(&self.socket, &command)?.trim() {
+            "ok" => Ok(()),
+            reply => Err(format!("Hyprland did not resize the display: {reply}")),
+        }
+    }
+}
+
+/// Hyprland's control socket. Sessions from the host do not descend from
+/// Hyprland, so they may lack its instance signature; the guest runs one.
+fn hyprland_socket(environment: &BTreeMap<String, String>) -> Result<PathBuf, String> {
+    let runtime = Path::new(environment.get("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);
+    if let Ok(signature) = std::env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        let path = runtime.join("hypr").join(signature).join(".socket.sock");
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    fs::read_dir(runtime.join("hypr"))
+        .map_err(|error| format!("Hyprland is not running: {error}"))?
+        .flatten()
+        .map(|entry| entry.path().join(".socket.sock"))
+        .find(|path| path.exists())
+        .ok_or_else(|| "Hyprland is not running".to_owned())
+}
+
+/// Sends `command` to Hyprland and returns its reply.
+fn hyprland(socket: &Path, command: &str) -> Result<String, String> {
+    let fail = |error: io::Error| format!("Hyprland: {error}");
+    let mut stream = UnixStream::connect(socket).map_err(fail)?;
+    stream.write_all(command.as_bytes()).map_err(fail)?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).map_err(fail)?;
+    Ok(reply)
 }
 
 fn screenshot(args: &[String]) -> Result<(), String> {

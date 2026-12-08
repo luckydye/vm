@@ -1,5 +1,8 @@
-//! Scrolls the guest's compositor by pixels through zwlr_virtual_pointer_v1,
-//! since evdev devices only know wheel notches.
+//! A virtual pointer of the guest's compositor through zwlr_virtual_pointer_v1:
+//! the agent scrolls by pixels with it, since evdev devices only know wheel
+//! notches, and the in-guest `vm screen` moves and clicks with it. Every event
+//! ends its pointer frame, as Xwayland holds back a move until the frame ends
+//! and a button would otherwise land where the pointer was.
 //!
 //! Speaks the Wayland wire protocol: messages are a u32 object id, a u32 of
 //! the size in bytes above the opcode and then the arguments, native endian.
@@ -18,7 +21,10 @@ const MANAGER: u32 = 4;
 const POINTER: u32 = 5;
 const VERTICAL: u32 = 0;
 const HORIZONTAL: u32 = 1;
+const WHEEL: u32 = 0;
 const FINGER: u32 = 1;
+/// The pixels clients scroll for one wheel notch.
+const NOTCH: i32 = 15;
 /// Clients apply a finger scroll once the gesture ends, so a pause in the
 /// pans ends it, and pans after that start another.
 const GESTURE_GAP: Duration = Duration::from_millis(50);
@@ -45,7 +51,7 @@ fn run(receiver: mpsc::Receiver<(f32, f32)>, uid: u32) {
     }
 }
 
-struct Pointer {
+pub struct Pointer {
     uid: u32,
     connection: Option<UnixStream>,
     axes: Vec<u32>,
@@ -53,7 +59,7 @@ struct Pointer {
 }
 
 impl Pointer {
-    fn new(uid: u32) -> Self {
+    pub fn new(uid: u32) -> Self {
         Self {
             uid,
             connection: None,
@@ -114,6 +120,36 @@ impl Pointer {
         }
         messages.extend(message(POINTER, 4, &[]));
         self.ends_at = Some(Instant::now() + GESTURE_GAP);
+        self.send(&messages);
+    }
+
+    /// Moves to `(x, y)` of a screen of `width` by `height` pixels.
+    pub fn move_to(&mut self, x: u32, y: u32, width: u32, height: u32) {
+        let arguments = [uint(timestamp()), uint(x), uint(y), uint(width), uint(height)].concat();
+        let mut messages = message(POINTER, 1, &arguments);
+        messages.extend(message(POINTER, 4, &[]));
+        self.send(&messages);
+    }
+
+    /// Presses or releases an evdev button such as BTN_LEFT.
+    pub fn button(&mut self, button: u32, pressed: bool) {
+        let arguments = [uint(timestamp()), uint(button), uint(u32::from(pressed))].concat();
+        let mut messages = message(POINTER, 2, &arguments);
+        messages.extend(message(POINTER, 4, &[]));
+        self.send(&messages);
+    }
+
+    /// Turns the wheel by `steps` notches, positive down or right.
+    pub fn wheel(&mut self, horizontal: bool, steps: i32) {
+        let axis = if horizontal { HORIZONTAL } else { VERTICAL };
+        let value = i32::to_ne_bytes(steps * NOTCH * 256);
+        let mut messages = message(POINTER, 5, &uint(WHEEL));
+        messages.extend(message(
+            POINTER,
+            7,
+            &[uint(timestamp()), uint(axis), value, i32::to_ne_bytes(steps)].concat(),
+        ));
+        messages.extend(message(POINTER, 4, &[]));
         self.send(&messages);
     }
 
