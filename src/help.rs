@@ -46,8 +46,8 @@ persistent VMs and VMs that were already running stay up.
 Without --persist the VM is ephemeral and deleted when it stops. Running
 `vm run NAME` for a stopped persistent VM starts it again with its disk
 intact; hardware options only apply when a VM is created. With --no-create,
-vm attaches only to a VM that already exists, for scripts that must not add
-one.
+vm attaches only to a VM that is already running, for scripts that must not
+create or start one.
 
 A persistent VM starts with the buckets it was last given with --store, and
 the directories it was last given with --mount, unless new ones are named.
@@ -102,7 +102,7 @@ that no client is attached to pauses with it. `vm ls` shows suspended VMs."
                 ),
                 (
                     "--no-create",
-                    "Attach to an existing VM; never create one".into(),
+                    "Attach to a running VM; never create or start one".into(),
                 ),
                 (
                     "--mount HOST:GUEST[:ro]",

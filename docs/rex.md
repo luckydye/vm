@@ -12,9 +12,11 @@ Leave it running. It polls `vm ls --json` every few seconds:
 
 - A VM that starts gets a session; `vm stop` removes it.
 - A session's block runs `vm run NAME --no-create --` in a small loop, which
-  attaches through the guest agent, never over SSH and never by creating a VM.
-  A stale listing therefore cannot boot a new one. Exiting the shell starts a
-  new one, so the session stays.
+  attaches through the guest agent, never over SSH and never by creating or
+  starting a VM. A stale listing therefore cannot boot a new one, and the
+  loop cannot undo `vm stop`. Exiting the shell starts a new one, so the
+  session stays; a VM that stops fails the attach and ends the loop, and the
+  next sync removes the session.
 - The sessions it made are remembered in `~/.vm/rex.json`. Closing a session
   or its last tab makes it create a new one within a few seconds, so it comes
   back. `vm rex reopen NAME` replaces one now, which also switches an old

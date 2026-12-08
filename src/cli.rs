@@ -519,20 +519,31 @@ fn run_local(options: RunOptions, started: Instant) {
                 if options.hardware_flags {
                     fail(format!("VM {name} already exists; its hardware and base cannot be changed"));
                 }
-                match instance::start(&name).unwrap_or_else(|error| fail(error)) {
-                    Some(launch) => (Vm::Booting(launch), false),
-                    None => {
-                        if options.start_flags {
-                            fail(format!(
-                                "VM {name} is already running; stop it before changing its seeds, \
-                                 stores, environment or idle suspend"
-                            ));
+                if options.no_create {
+                    // --no-create only attaches, so it never boots a VM. A stale
+                    // listing cannot undo `vm stop` by starting the VM again.
+                    if !instance.is_running() {
+                        fail(format!("VM {name} is not running"));
+                    }
+                    (Vm::Running(instance), false)
+                } else {
+                    match instance::start(&name).unwrap_or_else(|error| fail(error)) {
+                        Some(launch) => (Vm::Booting(launch), false),
+                        None => {
+                            if options.start_flags {
+                                fail(format!(
+                                    "VM {name} is already running; stop it before changing its seeds, \
+                                     stores, environment or idle suspend"
+                                ));
+                            }
+                            // Naming the mounts it runs with is fine, so a project can be opened twice.
+                            if !mounts.is_empty() && mounts != instance.mounts().unwrap_or_else(|error| fail(error)) {
+                                fail(format!(
+                                    "VM {name} is already running with other mounts; stop it before changing them"
+                                ));
+                            }
+                            (Vm::Running(instance), false)
                         }
-                        // Naming the mounts it runs with is fine, so a project can be opened twice.
-                        if !mounts.is_empty() && mounts != instance.mounts().unwrap_or_else(|error| fail(error)) {
-                            fail(format!("VM {name} is already running with other mounts; stop it before changing them"));
-                        }
-                        (Vm::Running(instance), false)
                     }
                 }
             }
@@ -676,6 +687,7 @@ fn run_remote(node: node::Node, options: RunOptions) {
         env: environment,
         stores: options.grants.iter().map(Grant::spec).collect(),
         idle_suspend: options.idle_suspend,
+        no_create: options.no_create,
     };
     let reply = node::rpc(&node, &request).unwrap_or_else(|error| fail(error));
     let name = reply.name.unwrap_or_else(|| fail("the node did not return a VM name"));

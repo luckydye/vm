@@ -78,6 +78,9 @@ pub(crate) enum Request {
         #[serde(default)]
         stores: Vec<String>,
         idle_suspend: Option<u64>,
+        /// Attach only: never create or start a VM.
+        #[serde(default)]
+        no_create: bool,
     },
     Ls,
     Stop {
@@ -468,6 +471,7 @@ fn execute(client: &Client, request: Request) -> Result<Reply, String> {
             env,
             stores,
             idle_suspend,
+            no_create,
         } => {
             let mut args = vec!["run".to_owned()];
             let created = match &name {
@@ -479,6 +483,9 @@ fn execute(client: &Client, request: Request) -> Result<Reply, String> {
             };
             if let Some(name) = name {
                 args.push(name);
+            }
+            if no_create {
+                args.push("--no-create".into());
             }
             if let Some(base) = base {
                 instance::validate_name(&base, "image")?;

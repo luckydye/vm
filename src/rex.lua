@@ -147,7 +147,7 @@ local function sync()
   end
 
   -- One session per running VM. --no-create attaches through the guest agent
-  -- but never makes a VM.
+  -- but never creates or starts a VM.
   for name in pairs(running) do
     if state.sessions[name] == nil then
       local created, create_err = rex.call("session.create", {
@@ -158,10 +158,12 @@ local function sync()
             block = {
               flavor = "com.superlogical.terminal.shell",
               label = name,
-              -- Exiting the shell starts a new one, so the session stays.
+              -- Exiting the shell starts a new one, so the session stays. A
+              -- stopped VM fails the attach, which ends the loop so the sync
+              -- below removes the session instead of booting the VM again.
               options = { command = {
                 "sh", "-c",
-                [[while :; do "$0" run "$1" --no-create --; sleep 1; done]],
+                [[while :; do "$0" run "$1" --no-create -- || break; sleep 1; done]],
                 vm, name,
               } },
             },
