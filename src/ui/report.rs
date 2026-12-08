@@ -1,8 +1,7 @@
 //! Error reports from `vm ui`: the notice's button appends a failed run's
-//! error to `errors.log` in the vm home, and, when the environment names an
-//! endpoint, also posts it in the query string to `VM_ERROR_REPORT_URL`, with
-//! `VM_ERROR_REPORT_TOKEN` as the bearer token, so a stock nginx access log
-//! keeps it where `grep` finds it.
+//! error to `errors.log` in the vm home, and, when the build has an endpoint,
+//! also posts it in the query string there, with the build's token as the
+//! bearer, so a stock nginx access log keeps it where `grep` finds it.
 
 use crate::{instance, telemetry};
 use serde_json::json;
@@ -18,14 +17,21 @@ use std::{
     time::Duration,
 };
 
-const URL_VARIABLE: &str = "VM_ERROR_REPORT_URL";
-const TOKEN_VARIABLE: &str = "VM_ERROR_REPORT_TOKEN";
+/// The endpoint a build was made with, `None` when it was made without one.
+const ENDPOINT: Option<&str> = option_env!("VM_ERROR_REPORT_URL");
+/// The bearer token of that endpoint, when the build was made with one.
+const TOKEN: Option<&str> = option_env!("VM_ERROR_REPORT_TOKEN");
 /// A report must never keep the window waiting.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Whether this build has somewhere to post reports.
+pub fn configured() -> bool {
+    ENDPOINT.is_some_and(|url| !url.is_empty())
+}
+
 /// Where a filed report went besides the log.
 pub enum Delivery {
-    /// No `VM_ERROR_REPORT_URL` is set.
+    /// The build has no endpoint, or reports are not sent.
     Local,
     Sent,
     /// The log has it, but the endpoint did not get it.
@@ -39,8 +45,8 @@ pub struct Filed {
 }
 
 /// Appends `error` with what describes the build it happened in to
-/// `errors.log` in the vm home, then, when `send` is set and the environment
-/// names an endpoint, posts it to that endpoint too.
+/// `errors.log` in the vm home, then, when `send` is set and the build has an
+/// endpoint, posts it to that endpoint too.
 pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, String> {
     let reported_at = telemetry::now();
     let line = json!({
@@ -62,7 +68,7 @@ pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, S
         .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
         .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
 
-    let url = if send { env::var(URL_VARIABLE).ok().filter(|url| !url.is_empty()) } else { None };
+    let url = if send { ENDPOINT.filter(|url| !url.is_empty()) } else { None };
     let Some(url) = url else {
         return Ok(Filed { path, delivery: Delivery::Local });
     };
@@ -77,8 +83,8 @@ pub fn record(error: &str, machine: Option<&str>, send: bool) -> Result<Filed, S
         machine.map_or_else(String::new, |machine| format!("&machine={}", encode(machine))),
     );
     let separator = if url.contains('?') { '&' } else { '?' };
-    let token = env::var(TOKEN_VARIABLE).ok().filter(|token| !token.is_empty());
-    let delivery = match post(&format!("{url}{separator}{query}"), token.as_deref()) {
+    let token = TOKEN.filter(|token| !token.is_empty());
+    let delivery = match post(&format!("{url}{separator}{query}"), token) {
         Ok(()) => Delivery::Sent,
         Err(error) => Delivery::Failed(error),
     };

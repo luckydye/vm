@@ -16,5 +16,8 @@ fn main() {
     println!("cargo:rerun-if-changed={common_dir}/refs");
     println!("cargo:rerun-if-changed={common_dir}/packed-refs");
     println!("cargo:rerun-if-changed=build.rs");
+    // The error report endpoint is baked in by the build, when it has one.
+    println!("cargo:rerun-if-env-changed=VM_ERROR_REPORT_URL");
+    println!("cargo:rerun-if-env-changed=VM_ERROR_REPORT_TOKEN");
     println!("cargo:rustc-env=VM_VERSION={}", git(&["describe", "--tags", "--always"]));
 }

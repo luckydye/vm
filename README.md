@@ -116,7 +116,11 @@ The **Send Error** button on an error notice in `vm ui` appends the report to `e
 {"error": "VM herdr failed to boot: ...\n[ 0.000000] Booting Linux ...", "machine": "herdr", "version": "0.1.0", "os": "macos", "arch": "aarch64", "reported_at": 1765180800.0}
 ```
 
-When `VM_ERROR_REPORT_URL` is set, the same report also goes there in the query string of a `POST`, as `error`, `machine`, `version`, `os`, `arch` and `reported_at`, with spaces as `+` and everything else percent-encoded, so a stock nginx access log already holds it; `VM_ERROR_REPORT_TOKEN`, when set, is sent as a bearer token. The **Send reports** switch under Settings turns that POST off; `errors.log` is written either way, so the whole report survives a failed send or a missing nginx:
+When the build was made with `VM_ERROR_REPORT_URL` set, the same report also goes there in the query string of a `POST`, as `error`, `machine`, `version`, `os`, `arch` and `reported_at`, with spaces as `+` and everything else percent-encoded, so a stock nginx access log already holds it; `VM_ERROR_REPORT_TOKEN` from the same build is sent as a bearer token. A build without the URL only writes `errors.log`. The **Send reports** switch under Settings turns that POST off, and only appears in a build with an endpoint; `errors.log` is written either way, so the whole report survives a failed send or a missing nginx:
+
+```sh
+VM_ERROR_REPORT_URL=http://127.0.0.1:8080/errors make build
+```
 
 ```nginx
 server {

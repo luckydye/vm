@@ -11,6 +11,7 @@ use super::{
     layout::{self, Axis, Node, Pane, Step},
     machines::{self, Machine, Machines, NewMachine, Notice, PRESETS, Preset, Tone},
     ports::Ports,
+    report,
     settings::{Mode, Settings, TEXT_SIZES},
     shell::{Shell, ShellEvent},
     shell_view,
@@ -1645,24 +1646,30 @@ impl Workspace {
                         ],
                         palette,
                     ))
-                    .child(settings_section(
-                        "Error reports",
-                        [settings_row(
-                            "Send reports",
-                            div().child(
-                                "The Send Error button always saves to errors.log in the vm home; this also posts to \
-                                 VM_ERROR_REPORT_URL.",
-                            ),
-                            Switch::new("send-error-reports")
-                                .small()
-                                .checked(settings.send_error_reports)
-                                .on_change(cx.listener(|this, checked, window, cx| {
-                                    this.change_settings(|settings| settings.send_error_reports = *checked, window, cx)
-                                })),
+                    .when(report::configured(), |page| {
+                        page.child(settings_section(
+                            "Error reports",
+                            [settings_row(
+                                "Send reports",
+                                div().child(
+                                    "The Send Error button always saves to errors.log in the vm home; this also posts \
+                                     to the endpoint this build was made with.",
+                                ),
+                                Switch::new("send-error-reports")
+                                    .small()
+                                    .checked(settings.send_error_reports)
+                                    .on_change(cx.listener(|this, checked, window, cx| {
+                                        this.change_settings(
+                                            |settings| settings.send_error_reports = *checked,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                                palette,
+                            )],
                             palette,
-                        )],
-                        palette,
-                    ))
+                        ))
+                    })
                     .child(
                         div()
                             .flex()

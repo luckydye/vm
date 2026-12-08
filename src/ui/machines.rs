@@ -286,8 +286,8 @@ impl Machines {
         .detach();
     }
 
-    /// Files the shown error to `errors.log`, and to the reporter the
-    /// environment names when `send` is set.
+    /// Files the shown error to `errors.log`, and to the endpoint this build
+    /// has when `send` is set.
     pub fn report_notice(&mut self, send: bool, cx: &mut Context<Self>) {
         if self.reporting {
             return;
