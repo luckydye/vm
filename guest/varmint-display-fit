@@ -7,8 +7,13 @@
 # Hyprland can modeset back to the mode it cached for the connector after the
 # host changed it, so a fit is checked and repeated until the display keeps it.
 modes=/sys/class/drm/card0-Virtual-1/modes
-refresh=$(hyprctl monitors | sed -n 's/^\t[0-9]*x[0-9]*@\([0-9.]*\) at .*/\1/p')
-[ -n "$refresh" ]
+# Hyprland reports no monitor for a moment after it starts, and a mode without
+# a refresh rate fails, so wait for one instead of keeping an empty rate.
+refresh=
+while [ -z "$refresh" ]; do
+    sleep 0.2
+    refresh=$(hyprctl monitors | sed -n 's/^\t[0-9]*x[0-9]*@\([0-9.]*\) at .*/\1/p')
+done
 
 current() {
     hyprctl monitors | sed -n 's/^\t\([0-9]*x[0-9]*\)@.*/\1/p'
