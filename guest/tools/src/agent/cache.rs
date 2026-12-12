@@ -62,7 +62,12 @@ impl Caches {
                 environment.insert((*variable).to_owned(), url.clone());
             }
             if cache.manager == "apt" {
-                fs::write(APT_CONF, format!("Acquire::http::Proxy \"{url}\";\n"))
+                // apt would send https through the http proxy too, and a cache
+                // cannot keep what it only tunnels.
+                fs::write(
+                    APT_CONF,
+                    format!("Acquire::http::Proxy \"{url}\";\nAcquire::https::Proxy \"DIRECT\";\n"),
+                )
                     .map_err(|error| format!("failed to write {APT_CONF}: {error}"))?;
             }
 
