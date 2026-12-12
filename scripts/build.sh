@@ -21,6 +21,7 @@ MOLTENVK_PATCHES=(
   "$ROOT/patches/moltenvk/0005-defer-temp-buffer-pool-destruction.patch"
   "$ROOT/patches/moltenvk/0006-private-api-only-on-render-pipeline-descriptors.patch"
   "$ROOT/patches/moltenvk/0007-advertise-depth-clip-enable.patch"
+  "$ROOT/patches/moltenvk/0008-reject-unsupported-image-formats.patch"
 )
 SPIRV_CROSS_PATCHES=(
   "$ROOT/patches/spirv-cross/0001-msl-zero-initialize-robust-composite-loads.patch"

@@ -1,4 +1,4 @@
-//! Applies the host's setup to the guest: clock, keys, mounts, seeds and mirrors.
+//! Applies the host's setup to the guest: clock, keys, mounts, seeds, mirrors and caches.
 use crate::{
     HOST_ENVIRONMENT,
     agent::{Agent, registry},
@@ -30,7 +30,13 @@ pub fn apply(agent: &Arc<Agent>, payload: &[u8]) -> (Vec<String>, Option<Arc<reg
     if let Err(error) = authorized_keys(&agent.account, &setup.authorized_keys) {
         errors.push(error);
     }
-    if let Err(error) = environment(&setup.environment, agent.account.gid) {
+    // A variable from `vm run --env` wins over the cache's.
+    let mut variables = agent.caches.serve(&setup.caches).unwrap_or_else(|error| {
+        errors.push(error);
+        BTreeMap::new()
+    });
+    variables.extend(setup.environment.clone());
+    if let Err(error) = environment(&variables, agent.account.gid) {
         errors.push(error);
     }
 

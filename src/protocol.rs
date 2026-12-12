@@ -68,6 +68,12 @@ pub mod kind {
     /// An [`super::InputEvent::Pan`] for the guest's compositor: x and y,
     /// each a little-endian f32.
     pub const PAN: u8 = 20;
+    /// A connection the guest accepted for a package cache, on a stream it
+    /// chose, with the cache's manager as payload, see [`super::Cache`].
+    pub const CACHE_OPEN: u8 = 21;
+    /// Bytes of a cache connection in either direction; an empty frame ends
+    /// the sender's direction.
+    pub const CACHE_DATA: u8 = 22;
 }
 
 /// How the guest's `vm screen` hands its screen to the host's `vm run`, which
@@ -272,6 +278,15 @@ pub struct Setup {
     pub seeds: Option<GuestSeeds>,
     /// Registry hosts the guest mirrors on its loopback, see [`kind::REGISTRY_TOKEN`].
     pub registries: Vec<String>,
+    pub caches: Vec<Cache>,
+}
+
+/// A package cache from `~/.vm/caches`, which the guest serves on its loopback
+/// for `manager` and the host relays to `url`.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Cache {
+    pub manager: String,
+    pub url: String,
 }
 
 /// Where the staged seeds are mounted and where each item goes.

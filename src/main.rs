@@ -1,5 +1,6 @@
 mod agent;
 mod audio;
+mod cache;
 mod cli;
 mod clipboard;
 mod config;

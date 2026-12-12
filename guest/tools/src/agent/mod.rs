@@ -1,5 +1,7 @@
 //! The guest agent: serves shells, commands and TCP tunnels to the host, and
-//! relays the host's registries and object store to the guest's loopback.
+//! relays the host's registries, package caches and object store to the
+//! guest's loopback.
+mod cache;
 mod http;
 mod registry;
 mod setup;
@@ -36,6 +38,7 @@ pub struct Agent {
     pub booted: Condvar,
     pub tokens: Arc<Tokens>,
     pub store: Arc<store::Store>,
+    pub caches: Arc<cache::Caches>,
     pub pointer: Sender<(f32, f32)>,
     pub registries: Mutex<Option<Arc<registry::Registry>>>,
 }
@@ -59,6 +62,7 @@ impl Agent {
             kind::REGISTRY_TOKEN => self.tokens.answer(&frame.payload),
             kind::STORE => self.store.receive_head(frame.stream, &frame.payload),
             kind::STORE_DATA => self.store.receive_chunk(frame.stream, &frame.payload),
+            kind::CACHE_DATA => self.caches.receive(frame.stream, frame.payload),
             kind::PAN => {
                 if let Ok([x, y]) = <[u8; 8]>::try_from(frame.payload.as_slice()).map(|bytes| {
                     [
@@ -246,6 +250,7 @@ pub fn run() -> io::Result<()> {
         booted: Condvar::new(),
         tokens: Arc::new(Tokens::new()),
         store,
+        caches: cache::Caches::new(link.clone()),
         pointer,
         registries: Mutex::new(None),
     });

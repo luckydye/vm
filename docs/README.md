@@ -3,7 +3,7 @@
 * [Getting started](getting-started.md): install, first VM, seeds, mounts, getting work back.
 * [VMs](vms.md): lifecycle, hardware, memory, idle suspend, state.
 * [Shells and commands](shells.md): `vm run`, `vm ssh`, ssh hosts, clipboard.
-* [Files](../README.md#files): mounts, seeds, environment, private registries.
+* [Files](../README.md#files): mounts, seeds, environment, private registries, package caches.
 * [Shared store](store.md): buckets, versions, audit log.
 * [Rex sessions](rex.md): every running VM as a session in Rex.
 * [Your own commands](commands.md): commands in `~/.vm/commands`.

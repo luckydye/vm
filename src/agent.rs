@@ -2,14 +2,17 @@
 //! Routes frames between guest streams and control socket clients.
 
 use crate::{
+    cache,
     devices::RuntimeEvent,
-    protocol::{Deframer, Frame, GuestMount, GuestSeeds, RegistryTokenRequest, Session, Setup, SetupDone, kind},
+    protocol::{Cache, Deframer, Frame, GuestMount, GuestSeeds, RegistryTokenRequest, Session, Setup, SetupDone, kind},
     registry,
     store::{self, Grant},
     telemetry,
 };
 use std::{
     collections::{BTreeMap, HashMap},
+    io::{self, Read, Write},
+    net::{Shutdown, TcpStream},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU32, Ordering},
@@ -31,6 +34,9 @@ pub struct Agent {
     environment: BTreeMap<String, String>,
     seeds: Option<GuestSeeds>,
     registries: Vec<String>,
+    caches: Vec<Cache>,
+    /// Where the guest's bytes for each cache connection go, by stream.
+    cache_connections: Mutex<HashMap<u32, Sender<Vec<u8>>>>,
     /// The VM's name and the buckets it may use, for store requests.
     name: String,
     grants: Vec<Grant>,
@@ -56,6 +62,7 @@ pub fn start(
     environment: BTreeMap<String, String>,
     seeds: Option<GuestSeeds>,
     registries: Vec<String>,
+    caches: Vec<Cache>,
     name: String,
     grants: Vec<Grant>,
 ) -> (Arc<Agent>, Sink) {
@@ -71,6 +78,8 @@ pub fn start(
         environment,
         seeds,
         registries,
+        caches,
+        cache_connections: Mutex::new(HashMap::new()),
         name,
         grants,
         store_requests: Mutex::new(HashMap::new()),
@@ -138,6 +147,18 @@ impl Agent {
             }
             kind::REGISTRY_TOKEN => return self.registry_token(&frame.payload),
             kind::STORE => return self.store_request(frame.stream, frame.payload),
+            kind::CACHE_OPEN => return self.cache_open(frame.stream, &frame.payload),
+            kind::CACHE_DATA => {
+                let mut connections = self.cache_connections.lock().unwrap();
+                if frame.payload.is_empty() {
+                    // Dropping the sender ends the cache's input.
+                    connections.remove(&frame.stream);
+                } else if let Some(data) = connections.get(&frame.stream) {
+                    // A connection the cache refused no longer reads it.
+                    let _ = data.send(frame.payload);
+                }
+                return;
+            }
             kind::STORE_DATA => {
                 let mut requests = self.store_requests.lock().unwrap();
                 if frame.payload.is_empty() {
@@ -169,6 +190,7 @@ impl Agent {
         // dropping the store bodies ends requests whose body never finished.
         self.streams.lock().unwrap().clear();
         self.store_requests.lock().unwrap().clear();
+        self.cache_connections.lock().unwrap().clear();
 
         let setup = Setup {
             time_ms: now_ms(),
@@ -178,6 +200,7 @@ impl Agent {
             environment: self.environment.clone(),
             seeds: self.seeds.clone(),
             registries: self.registries.clone(),
+            caches: self.caches.clone(),
         };
         self.send(&Frame::new(0, kind::SETUP, serde_json::to_vec(&setup).unwrap()));
     }
@@ -218,6 +241,56 @@ impl Agent {
                 agent.send(&Frame::new(stream, kind::STORE_DATA, Vec::new()));
             })
             .unwrap_or_else(|error| panic!("failed to spawn store thread: {error}"));
+    }
+
+    /// Connects to the cache on another thread; what the guest sends in the
+    /// meantime waits in the connection's channel.
+    fn cache_open(self: &Arc<Self>, stream: u32, manager: &[u8]) {
+        let end = Frame::new(stream, kind::CACHE_DATA, Vec::new());
+        let Some(cache) = self.caches.iter().find(|cache| cache.manager.as_bytes() == manager) else {
+            eprintln!("agent: the guest asked for a cache not in ~/.vm/caches");
+            return self.send(&end);
+        };
+        let address = cache::address(&cache.url).unwrap().to_owned();
+        let (data, input) = channel::<Vec<u8>>();
+        self.cache_connections.lock().unwrap().insert(stream, data);
+        let agent = self.clone();
+        thread::Builder::new()
+            .name("varmint-cache".into())
+            .spawn(move || {
+                let (mut upstream, mut replies) = match TcpStream::connect(&address)
+                    .and_then(|upstream| Ok((upstream.try_clone()?, upstream)))
+                {
+                    Ok(sockets) => sockets,
+                    Err(error) => {
+                        eprintln!("agent: cache {address}: {error}");
+                        return agent.send(&end);
+                    }
+                };
+                let sender = agent.clone();
+                thread::Builder::new()
+                    .name("varmint-cache-reply".into())
+                    .spawn(move || {
+                        let mut buffer = vec![0u8; 64 * 1024];
+                        loop {
+                            match replies.read(&mut buffer) {
+                                Ok(0) => break,
+                                Ok(count) => sender.send(&Frame::new(stream, kind::CACHE_DATA, buffer[..count].to_vec())),
+                                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                                Err(_) => break,
+                            }
+                        }
+                        sender.send(&end);
+                    })
+                    .unwrap_or_else(|error| panic!("failed to spawn cache reply thread: {error}"));
+                while let Ok(data) = input.recv() {
+                    if upstream.write_all(&data).is_err() {
+                        break;
+                    }
+                }
+                let _ = upstream.shutdown(Shutdown::Write);
+            })
+            .unwrap_or_else(|error| panic!("failed to spawn cache thread: {error}"));
     }
 
     fn setup_done(&self, payload: &[u8]) {

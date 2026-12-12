@@ -1,0 +1,15 @@
+diff --git a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+index 3063472f..cc8a3d18 100644
+--- a/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
++++ b/MoltenVK/MoltenVK/GPUObjects/MVKImage.mm
+@@ -1246,6 +1246,10 @@ static MTLRegion getMTLRegion(const ImgRgn& imgRgn) {
+         } else {
+             _planes[planeIndex]->_mtlPixFmt = getPixelFormats()->getMTLPixelFormat(_vkFormat);
+         }
++        if (_planes[planeIndex]->_mtlPixFmt == MTLPixelFormatInvalid) {
++            setConfigurationResult(VK_ERROR_FORMAT_NOT_SUPPORTED);
++            return;
++        }
+         _planes[planeIndex]->initSubresources(pCreateInfo);
+         MVKImageMemoryBinding* memoryBinding = _planes[planeIndex]->getMemoryBinding();
+         if (!_isLinear && !_isLinearForAtomics && mtlFeats.placementHeaps) {

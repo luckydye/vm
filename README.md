@@ -141,6 +141,22 @@ echo registry.example.com >> ~/.vm/registries
 vm run "$vm" -- podman pull registry.example.com/team/app
 ```
 
+### Package caches
+
+Package caches listed in `~/.vm/caches`, one `MANAGER URL` per line, serve every VM, so a package downloads once per host instead of once per VM. The guest agent listens for each on the VM's loopback and points the package manager there, and the host relays the connections to the URL. The cache only has to be reachable from the host, for example on its own loopback, and VMs need no setup:
+
+```sh
+sudo apt install apt-cacher-ng        # listens on 127.0.0.1:3142
+cat >> ~/.vm/caches <<'EOF'
+apt http://127.0.0.1:3142
+npm http://127.0.0.1:4873/
+pip http://127.0.0.1:3141/root/pypi/+simple/
+EOF
+vm run "$vm" -- sudo apt-get install -y blender
+```
+
+`apt` is used as apt's http proxy (127.0.0.1:5102 in the VM), `npm` as the registry of npm and bun (`NPM_CONFIG_REGISTRY`, 5103), and `pip` as the index of pip and uv (`PIP_INDEX_URL`, `UV_DEFAULT_INDEX`, 5104); `vm run --env` overrides the variables. URLs are plain http, since the VM speaks to the cache through the relay. Package signatures and lockfile hashes still apply. The image fetches Debian over http so that apt's downloads are cacheable.
+
 ## Platform support
 
 | Platform | Status | Notes |

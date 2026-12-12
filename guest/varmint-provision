@@ -21,6 +21,10 @@ path-exclude /usr/share/locale/*
 path-exclude /usr/share/man/*
 EOF_DPKG
 
+# apt checks every package against the signed release files, so plain http
+# costs no integrity and lets a package cache from ~/.vm/caches keep them.
+sed -i 's|^https://|http://|' /etc/apt/mirrors/debian.list /etc/apt/mirrors/debian-security.list
+
 cat > /etc/apt/sources.list.d/varmint-backports.sources <<'EOF_BACKPORTS'
 Types: deb
 URIs: http://deb.debian.org/debian

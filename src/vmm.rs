@@ -1,5 +1,5 @@
 use crate::{
-    agent, audio, clipboard,
+    agent, audio, cache, clipboard,
     config::{self, Mount, Seed, VmConfig},
     fuse,
     control,
@@ -206,6 +206,7 @@ pub fn run(
             items,
         }),
         registry::allowed().unwrap_or_else(|error| panic!("{error}")),
+        cache::configured().unwrap_or_else(|error| panic!("{error}")),
         instance.name.clone(),
         grants,
     );

@@ -48,6 +48,8 @@ pub mod protocol {
         pub const TIME: u8 = 18;
         pub const RESIZE_PIXELS: u8 = 19;
         pub const PAN: u8 = 20;
+        pub const CACHE_OPEN: u8 = 21;
+        pub const CACHE_DATA: u8 = 22;
     }
 
     pub const HEADER_LEN: usize = 9;
@@ -74,6 +76,14 @@ pub mod protocol {
         pub seeds: Option<GuestSeeds>,
         #[serde(default)]
         pub registries: Vec<String>,
+        #[serde(default)]
+        pub caches: Vec<Cache>,
+    }
+
+    #[derive(Serialize, Deserialize, Clone)]
+    pub struct Cache {
+        pub manager: String,
+        pub url: String,
     }
 
     #[derive(Serialize, Deserialize, Clone)]
@@ -266,7 +276,7 @@ pub fn account() -> io::Result<Account> {
     })
 }
 
-/// Variables from `vm run --env` and `vm serve`, for every guest session.
+/// Variables from `vm run --env`, `vm serve` and the package caches, for every guest session.
 pub static HOST_ENVIRONMENT: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 pub fn environment(account: &Account, terminal: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
