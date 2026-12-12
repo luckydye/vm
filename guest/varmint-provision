@@ -50,6 +50,7 @@ apt-get install -y --no-install-recommends \
     dbus-user-session \
     e2fsprogs \
     fdisk \
+    ffmpeg \
     fonts-dejavu-core \
     fonts-liberation \
     foot \
