@@ -327,7 +327,9 @@ fn timezone() -> Option<String> {
             return Some(tz.to_owned());
         }
     }
-    let target = std::fs::read_link("/etc/localtime").ok()?;
+    // Resolved to the end, since a legacy alias such as US/Central links to
+    // its canonical zone and only tzdata-legacy, which the guest lacks, has it.
+    let target = std::fs::canonicalize("/etc/localtime").ok()?;
     let target = target.to_str()?;
     let (_, zone) = target.split_once("zoneinfo/")?;
     (!zone.is_empty()).then(|| zone.to_owned())
