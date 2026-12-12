@@ -57,6 +57,7 @@ apt-get install -y --no-install-recommends \
     fuzzel \
     gdisk \
     git \
+    git-lfs \
     greetd \
     grim \
     iproute2 \
